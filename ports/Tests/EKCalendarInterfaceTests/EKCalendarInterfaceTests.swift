@@ -489,4 +489,354 @@ final class CalendarEventsTests: XCTestCase {
         let response = processMessage(["not_command": true])
         XCTAssertTrue(response.contains("invalid_message_format"))
     }
+
+    // MARK: - Datebook Payload Contract Tests (#54)
+    //
+    // The per-event JSON object must carry, next to the existing keys, exactly:
+    //   is_all_day (bool), recurrence_rule (null or canonical object),
+    //   exception_dates ([YYYY-MM-DD]), calendar_timezone (IANA id or "").
+    // These tests assert the payload end-to-end through getCalendarEvents.
+
+    /// Runs getCalendarEvents over a single fixture event and returns the
+    /// per-event payload dict. Fails the test if the response is not parseable.
+    func payloadForFirstEvent(_ event: EKEvent, calendar: EKCalendar? = nil) async -> [String: Any]? {
+        mockStore.shouldGrantAccess = true
+        let cal = calendar ?? {
+            let c = EKCalendar(for: .event, eventStore: mockStore)
+            c.title = "Work"
+            mockStore.mockCalendars = [c]
+            return c
+        }()
+        event.calendar = cal
+        mockStore.mockEvents = [event]
+
+        let output = await withCapturedOutput {
+            await getCalendarEvents(days: 7, calendar: "Work", requestId: 1)
+        }
+
+        guard let jsonData = output.data(using: .utf8),
+              let jsonObject = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let events = jsonObject["events"] as? [[String: Any]]
+        else {
+            XCTFail("JSON parsing failed. Output: \(output)")
+            return nil
+        }
+        guard events.count == 1 else {
+            XCTFail("Expected exactly 1 event, got \(events.count)")
+            return nil
+        }
+        return events[0]
+    }
+
+    func makeTimedEvent() -> EKEvent {
+        let event = EKEvent(eventStore: mockStore)
+        event.title = "Timed"
+        event.startDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        event.endDate = event.startDate.addingTimeInterval(3600)
+        return event
+    }
+
+    func testPayloadCarriesIsAllDayFalseForTimedEvent() async {
+        let payload = await payloadForFirstEvent(makeTimedEvent())
+        XCTAssertEqual(payload?["is_all_day"] as? Bool, false)
+    }
+
+    func testPayloadCarriesIsAllDayTrueForAllDayEvent() async {
+        let event = makeTimedEvent()
+        event.isAllDay = true
+        let payload = await payloadForFirstEvent(event)
+        XCTAssertEqual(payload?["is_all_day"] as? Bool, true)
+    }
+
+    func testPayloadRecurrenceRuleNullWhenNoRule() async {
+        let payload = await payloadForFirstEvent(makeTimedEvent())
+        // No recurrence rule on the fixture: the key must exist and be JSON null.
+        XCTAssertTrue(payload?.keys.contains("recurrence_rule") == true,
+                      "recurrence_rule key missing from payload")
+        XCTAssertTrue(payload?["recurrence_rule"] is NSNull,
+                      "expected null, got: \(payload?["recurrence_rule"] ?? "nil")")
+    }
+
+    func testPayloadExceptionDatesEmptyArray() async {
+        let payload = await payloadForFirstEvent(makeTimedEvent())
+        let exceptions = payload?["exception_dates"] as? [Any]
+        XCTAssertTrue(exceptions != nil, "exception_dates key missing from payload")
+        XCTAssertTrue(exceptions?.isEmpty == true,
+                      "expected empty array, got: \(exceptions.map { "\($0)" } ?? "nil")")
+    }
+
+    func testPayloadCalendarTimezoneEmptyOnMacOS() async {
+        // macOS EventKit exposes no per-calendar timezone (EKCalendar.timeZone is
+        // iOS-only, verified against the SDK headers). The payload contract's
+        // own nil clause ("" when absent) therefore applies for every event.
+        let payload = await payloadForFirstEvent(makeTimedEvent())
+        XCTAssertEqual(payload?["calendar_timezone"] as? String, "")
+    }
+
+    func testPayloadWeeklyRuleCanonicalObject() async {
+        let event = makeTimedEvent()
+        // Weekly, every 2nd week, on Monday and Friday (plain BYDAY, no ordinals),
+        // never ends.
+        event.recurrenceRules = [EKRecurrenceRule(
+            recurrenceWith: .weekly, interval: 2,
+            daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .monday, weekNumber: 0),
+                            EKRecurrenceDayOfWeek(dayOfTheWeek: .friday, weekNumber: 0)],
+            daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil,
+            daysOfTheYear: nil, setPositions: nil, end: nil)]
+
+        let payload = await payloadForFirstEvent(event)
+        let rule = payload?["recurrence_rule"] as? [String: Any]
+        XCTAssertNotNil(rule, "expected canonical object, got: \(payload?["recurrence_rule"] ?? "nil")")
+
+        XCTAssertEqual(rule?["frequency"] as? String, "weekly")
+        XCTAssertEqual(rule?["interval"] as? Int, 2)
+        let dows = rule?["days_of_the_week"] as? [[String: Any]]
+        XCTAssertEqual(dows?.count, 2)
+        XCTAssertEqual(dows?[0]["day"] as? String, "MO")
+        XCTAssertEqual(dows?[0]["week"] as? Int, 0)
+        XCTAssertEqual(dows?[1]["day"] as? String, "FR")
+        XCTAssertEqual(dows?[1]["week"] as? Int, 0)
+        // Empty selectors must serialize as [] (never null, never absent).
+        for key in ["days_of_the_month", "days_of_the_year", "weeks_of_the_year",
+                    "months", "set_positions"] {
+            let selector = rule?[key] as? [Any]
+            XCTAssertTrue(selector != nil, "\(key) key missing from canonical object")
+            XCTAssertTrue(selector?.isEmpty == true,
+                          "\(key) must be [], got: \(selector.map { "\($0)" } ?? "nil")")
+        }
+        // Never-ending rule: count and until are both null.
+        XCTAssertTrue(rule?["count"] is NSNull)
+        XCTAssertTrue(rule?["until"] is NSNull)
+    }
+
+    func testPayloadDailyRuleWithCountEnd() async {
+        let event = makeTimedEvent()
+        // Daily, every day, ends after 10 occurrences.
+        event.recurrenceRules = [EKRecurrenceRule(
+            recurrenceWith: .daily, interval: 1,
+            end: EKRecurrenceEnd(occurrenceCount: 10))]
+
+        let payload = await payloadForFirstEvent(event)
+        let rule = payload?["recurrence_rule"] as? [String: Any]
+        XCTAssertNotNil(rule)
+        XCTAssertEqual(rule?["frequency"] as? String, "daily")
+        XCTAssertEqual(rule?["interval"] as? Int, 1)
+        XCTAssertTrue((rule?["days_of_the_week"] as? [[String: Any]])?.isEmpty == true,
+                      "days_of_the_week must be [] for a daily rule")
+        XCTAssertEqual(rule?["count"] as? Int, 10)
+        XCTAssertTrue(rule?["until"] is NSNull)
+    }
+
+    func testPayloadYearlyRuleWithDateEnd() async {
+        let event = makeTimedEvent()
+        // Yearly, every July, ends on a fixed date. The date part must be
+        // formatted YYYY-MM-DD in the Mac system timezone (macOS EventKit
+        // exposes no calendar timezone — see testPayloadCalendarTimezoneEmptyOnMacOS).
+        var components = DateComponents()
+        components.year = 2027
+        components.month = 7
+        components.day = 15
+        components.hour = 12
+        let end = Calendar.current.date(from: components)!
+        event.recurrenceRules = [EKRecurrenceRule(
+            recurrenceWith: .yearly, interval: 1,
+            daysOfTheWeek: nil, daysOfTheMonth: nil, monthsOfTheYear: [7],
+            weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil,
+            end: EKRecurrenceEnd(end: end))]
+
+        let payload = await payloadForFirstEvent(event)
+        let rule = payload?["recurrence_rule"] as? [String: Any]
+        XCTAssertNotNil(rule)
+        XCTAssertEqual(rule?["frequency"] as? String, "yearly")
+        XCTAssertEqual(rule?["months"] as? [Int], [7])
+        XCTAssertEqual(rule?["until"] as? String, "2027-07-15")
+        XCTAssertTrue(rule?["count"] is NSNull)
+    }
+
+    // MARK: - Datebook Payload Unit Tests (#54)
+    //
+    // Field-by-field tests of the extracted canonical serialization functions.
+    // These construct EKRecurrenceRule fixtures directly (publicly
+    // constructible) so the mapping is proven per field, independent of the
+    // EventStore plumbing.
+
+    func testFrequencyStringMapping() {
+        XCTAssertEqual(frequencyString(.daily), "daily")
+        XCTAssertEqual(frequencyString(.weekly), "weekly")
+        XCTAssertEqual(frequencyString(.monthly), "monthly")
+        XCTAssertEqual(frequencyString(.yearly), "yearly")
+    }
+
+    func testDayOfWeekCodeMapping() {
+        XCTAssertEqual(dayOfWeekCode(.monday), "MO")
+        XCTAssertEqual(dayOfWeekCode(.tuesday), "TU")
+        XCTAssertEqual(dayOfWeekCode(.wednesday), "WE")
+        XCTAssertEqual(dayOfWeekCode(.thursday), "TH")
+        XCTAssertEqual(dayOfWeekCode(.friday), "FR")
+        XCTAssertEqual(dayOfWeekCode(.saturday), "SA")
+        XCTAssertEqual(dayOfWeekCode(.sunday), "SU")
+    }
+
+    func testCalendarTimeZoneIdentifierAlwaysEmptyOnMacOS() {
+        // EKCalendar.timeZone does not exist on macOS EventKit; the payload
+        // contract's ""-when-nil clause applies to every calendar.
+        let calendar = EKCalendar(for: .event, eventStore: mockStore)
+        XCTAssertEqual(calendarTimeZoneIdentifier(for: calendar), "")
+        XCTAssertEqual(calendarTimeZoneIdentifier(for: nil), "")
+    }
+
+    func testExceptionDatesPayloadAlwaysEmpty() {
+        // Verified finding: no public EXDATE surface on macOS EventKit.
+        // The payload ships [] (contract-safe) until an AMEND defines
+        // exception-date extraction; see the function's doc comment.
+        let event = makeTimedEvent()
+        XCTAssertEqual(exceptionDatesPayload(for: event), [])
+    }
+
+    func testDateStringFormatsInGivenTimeZone() {
+        // 2026-12-01 23:30 UTC is still 2026-12-01 in New York but already
+        // 2026-12-02 in Tokyo — pins the date-part-in-timezone behavior.
+        var components = DateComponents()
+        components.year = 2026
+        components.month = 12
+        components.day = 1
+        components.hour = 23
+        components.minute = 30
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(identifier: "UTC")!
+        let date = utcCalendar.date(from: components)!
+        XCTAssertEqual(dateString(date, in: TimeZone(identifier: "America/New_York")!), "2026-12-01")
+        XCTAssertEqual(dateString(date, in: TimeZone(identifier: "Asia/Tokyo")!), "2026-12-02")
+    }
+
+    func testRecurrenceRulePayloadNullWhenEventHasNoRule() {
+        let event = makeTimedEvent()
+        XCTAssertTrue(recurrenceRulePayload(for: event, timeZone: .current) is NSNull)
+    }
+
+    func testCanonicalDailyRuleIntervalAndCountEnd() {
+        let rule = EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
+                                    end: EKRecurrenceEnd(occurrenceCount: 10))
+        let payload = canonicalRecurrenceRulePayload(for: rule, timeZone: .current)
+        XCTAssertEqual(payload["frequency"] as? String, "daily")
+        XCTAssertEqual(payload["interval"] as? Int, 1)
+        // Daily rules cannot carry weekday selectors; EventKit returns nil,
+        // which must serialize as [].
+        XCTAssertTrue((payload["days_of_the_week"] as? [[String: Any]])?.isEmpty == true)
+        XCTAssertTrue((payload["days_of_the_month"] as? [Int])?.isEmpty == true)
+        XCTAssertEqual(payload["count"] as? Int, 10)
+        XCTAssertTrue(payload["until"] is NSNull)
+    }
+
+    func testCanonicalWeeklyRuleIntervalGreaterThanOne() {
+        let rule = EKRecurrenceRule(
+            recurrenceWith: .weekly, interval: 3,
+            daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .wednesday, weekNumber: 0)],
+            daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil,
+            daysOfTheYear: nil, setPositions: nil, end: nil)
+        let payload = canonicalRecurrenceRulePayload(for: rule, timeZone: .current)
+        XCTAssertEqual(payload["frequency"] as? String, "weekly")
+        XCTAssertEqual(payload["interval"] as? Int, 3)
+        let dows = payload["days_of_the_week"] as? [[String: Any]]
+        XCTAssertEqual(dows?.count, 1)
+        XCTAssertEqual(dows?[0]["day"] as? String, "WE")
+        XCTAssertEqual(dows?[0]["week"] as? Int, 0)
+        // Never ends: count and until both null.
+        XCTAssertTrue(payload["count"] is NSNull)
+        XCTAssertTrue(payload["until"] is NSNull)
+    }
+
+    func testCanonicalMonthlyByDateRule() {
+        let rule = EKRecurrenceRule(
+            recurrenceWith: .monthly, interval: 1,
+            daysOfTheWeek: nil,
+            daysOfTheMonth: [1, -1], monthsOfTheYear: nil, weeksOfTheYear: nil,
+            daysOfTheYear: nil, setPositions: nil, end: nil)
+        let payload = canonicalRecurrenceRulePayload(for: rule, timeZone: .current)
+        XCTAssertEqual(payload["frequency"] as? String, "monthly")
+        // Negative month days (count from the month's end) must survive as-is:
+        // the Elixir mapper needs them to classify representability.
+        XCTAssertEqual(payload["days_of_the_month"] as? [Int], [1, -1])
+        XCTAssertTrue((payload["days_of_the_week"] as? [[String: Any]])?.isEmpty == true)
+    }
+
+    func testCanonicalMonthlyByDayOrdinalWeekdays() {
+        // Ordinal BYDAY entries: third Tuesday (week 3) and last Friday
+        // (EventKit documents -1 in a monthly rule as the last week of the
+        // month). Both pass through untouched so Elixir can accept the
+        // law-approved ordinals (first-fourth or last) and reject the rest.
+        let rule = EKRecurrenceRule(
+            recurrenceWith: .monthly, interval: 1,
+            daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .tuesday, weekNumber: 3),
+                            EKRecurrenceDayOfWeek(dayOfTheWeek: .friday, weekNumber: -1)],
+            daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil,
+            daysOfTheYear: nil, setPositions: nil, end: nil)
+        let payload = canonicalRecurrenceRulePayload(for: rule, timeZone: .current)
+        let dows = payload["days_of_the_week"] as? [[String: Any]]
+        XCTAssertEqual(dows?.count, 2)
+        XCTAssertEqual(dows?[0]["day"] as? String, "TU")
+        XCTAssertEqual(dows?[0]["week"] as? Int, 3)
+        XCTAssertEqual(dows?[1]["day"] as? String, "FR")
+        XCTAssertEqual(dows?[1]["week"] as? Int, -1)
+    }
+
+    func testCanonicalYearlyRuleWithSetPositionsAndDateEnd() {
+        var components = DateComponents()
+        components.year = 2027
+        components.month = 7
+        components.day = 15
+        components.hour = 12
+        let end = Calendar(identifier: .gregorian).date(from: components)!
+        let rule = EKRecurrenceRule(
+            recurrenceWith: .yearly, interval: 2,
+            daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .thursday, weekNumber: 0)],
+            daysOfTheMonth: nil, monthsOfTheYear: [7], weeksOfTheYear: [28],
+            daysOfTheYear: [196], setPositions: [-1],
+            end: EKRecurrenceEnd(end: end))
+        let payload = canonicalRecurrenceRulePayload(for: rule, timeZone: .current)
+        XCTAssertEqual(payload["frequency"] as? String, "yearly")
+        XCTAssertEqual(payload["interval"] as? Int, 2)
+        XCTAssertEqual(payload["months"] as? [Int], [7])
+        XCTAssertEqual(payload["weeks_of_the_year"] as? [Int], [28])
+        XCTAssertEqual(payload["days_of_the_year"] as? [Int], [196])
+        XCTAssertEqual(payload["set_positions"] as? [Int], [-1])
+        // Date end: until carries the date part in the given timezone,
+        // count stays null.
+        XCTAssertEqual(payload["until"] as? String, "2027-07-15")
+        XCTAssertTrue(payload["count"] is NSNull)
+    }
+
+    func testCanonicalRuleUntilDatePartInSyncTimezone() {
+        // UNTIL date part is taken in the sync timezone. 2027-07-15 23:30 UTC
+        // renders as 2027-07-15 in New York and 2027-07-16 in Tokyo.
+        var components = DateComponents()
+        components.year = 2027
+        components.month = 7
+        components.day = 15
+        components.hour = 23
+        components.minute = 30
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(identifier: "UTC")!
+        let end = utcCalendar.date(from: components)!
+        let rule = EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
+                                    end: EKRecurrenceEnd(end: end))
+        let newYork = canonicalRecurrenceRulePayload(for: rule, timeZone: TimeZone(identifier: "America/New_York")!)
+        XCTAssertEqual(newYork["until"] as? String, "2027-07-15")
+        let tokyo = canonicalRecurrenceRulePayload(for: rule, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+        XCTAssertEqual(tokyo["until"] as? String, "2027-07-16")
+    }
+
+    func testRecurrenceRulePayloadSerializesFirstRule() {
+        // macOS exposes recurrenceRules (an array); the payload contract has
+        // a single rule slot. A one-rule event (everything Apple's UI creates)
+        // serializes that rule.
+        let event = makeTimedEvent()
+        event.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
+                                                  end: EKRecurrenceEnd(occurrenceCount: 3))]
+        let payload = recurrenceRulePayload(for: event, timeZone: .current)
+        let rule = payload as? [String: Any]
+        XCTAssertNotNil(rule)
+        XCTAssertEqual(rule?["frequency"] as? String, "daily")
+        XCTAssertEqual(rule?["count"] as? Int, 3)
+    }
 }

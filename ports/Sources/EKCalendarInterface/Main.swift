@@ -104,6 +104,15 @@ func getCalendarEvents(days: Int, calendar: String?, requestId: Int?) async {
             "apple_event_id": event.eventIdentifier ?? "",
             "last_modified": ISO8601DateFormatter().string(from: event.lastModifiedDate ?? Date()),
             "alarms_seconds": (event.alarms?.map { alarmOffsetSeconds($0, eventStart: event.startDate) })?.sorted() ?? [],
+            // Datebook one-way sync payload (issue #54). The recurrence
+            // serialization timezone is the Mac system timezone because macOS
+            // EventKit exposes no per-calendar timezone (see
+            // calendarTimeZoneIdentifier); that is the ratified fallback for
+            // the UNTIL date part and matches the Mac-local write timezone.
+            "is_all_day": event.isAllDay,
+            "recurrence_rule": recurrenceRulePayload(for: event, timeZone: TimeZone.current),
+            "exception_dates": exceptionDatesPayload(for: event),
+            "calendar_timezone": calendarTimeZoneIdentifier(for: event.calendar),
                 // we are not supporting attachments for now
         ]
     }
@@ -134,6 +143,189 @@ func alarmOffsetSeconds(_ alarm: EKAlarm, eventStart: Date) -> Int {
     }
     return Int(alarm.relativeOffset.rounded())
 }
+
+// MARK: - Datebook payload extraction (issue #54)
+//
+// Everything below feeds the Apple -> Palm datebook sync contract
+// (docs/contracts/datebook-one-way-parity/laws.md). These functions only
+// EXTRACT data in a canonical shape; every classification decision (is this
+// rule representable on a Palm? which repeat type does it map to?) lives in
+// the Elixir sync worker, never here. The canonical JSON object is the pinned
+// interface between the Swift port and the Elixir side, so its exact key set
+// is a contract: it must never grow or rename keys on a whim.
+
+/// The calendar's timezone identifier as far as EventKit on macOS can tell.
+///
+/// The payload contract asks for `event.calendar.timeZone.identifier` (or ""
+/// when nil). That property does not exist on macOS: EKCalendar.timeZone is
+/// iOS-only, and the macOS EventKit headers contain no timezone accessor at
+/// all (verified against the SDK headers — zero `TimeZone` members — and a
+/// compile probe, 2026-12-01). The contract's own nil clause therefore applies
+/// to every event: we ship "" and the Elixir side falls back to the Mac system
+/// timezone, which is the fallback the ratified plan (assumption A4) already
+/// prescribes for a missing calendar timezone. Written event times are always
+/// Mac-local anyway (time-frame law), so an all-day event's date span is
+/// computed in the same timezone its timestamps are written in.
+///
+/// If a future macOS release grows a public calendar-timezone accessor, plug
+/// it in here — this function is the single call site.
+func calendarTimeZoneIdentifier(for calendar: EKCalendar?) -> String {
+    _ = calendar
+    return ""
+}
+
+/// The exception dates (EXDATEs) of a recurring series.
+///
+/// Always empty today, and that is a VERIFIED FINDING, not a TODO: macOS
+/// EventKit has no public surface for a series' exception dates. The headers
+/// contain no exception/EXDATE API at all. The only related public members are
+/// EKEvent.isDetached and EKEvent.occurrenceDate, which describe ONE fetched
+/// occurrence (is this a detached modification? which series slot did it come
+/// from?) — there is no public way to walk from a detached occurrence back to
+/// its parent series, so "diff detached occurrences against the series over
+/// the fetch window" would be a guess-based heuristic the sync contract does
+/// not authorize. Returning [] is the contract-safe behavior: the Palm record
+/// simply gets no exception list until a contract AMEND defines how (or
+/// whether) exception dates are extracted. See the task-2 result report for
+/// the candidate approaches considered.
+func exceptionDatesPayload(for event: EKEvent) -> [String] {
+    _ = event
+    return []
+}
+
+/// Formats a date as "YYYY-MM-DD" in the given timezone.
+///
+/// Used for the recurrence rule's UNTIL value. The contract wants the date
+/// part in the event's calendar timezone; macOS EventKit cannot provide a
+/// calendar timezone (see calendarTimeZoneIdentifier), so the caller passes
+/// the Mac system timezone per the ratified A4 fallback. A fixed
+/// en_US_POSIX locale keeps the formatter from emitting localized digits or
+/// calendar systems; DateFormatter instances are cheap enough to build per
+/// call (the payload is built once per event, not in a hot loop).
+func dateString(_ date: Date, in timeZone: TimeZone) -> String {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    return formatter.string(from: date)
+}
+
+/// The two-letter uppercase weekday code the canonical payload uses
+/// (RFC 5545 BYDAY naming, which is also what the Elixir mapper consumes).
+func dayOfWeekCode(_ weekday: EKWeekday) -> String {
+    switch weekday {
+    case .monday: return "MO"
+    case .tuesday: return "TU"
+    case .wednesday: return "WE"
+    case .thursday: return "TH"
+    case .friday: return "FR"
+    case .saturday: return "SA"
+    case .sunday: return "SU"
+    @unknown default: return ""
+    }
+}
+
+/// Serializes one EKRecurrenceRule into the pinned canonical payload object.
+///
+/// The shape is fixed by contract and consumed field-by-field by the Elixir
+/// RecurrenceMapper:
+///   - "frequency": the four EKRecurrenceFrequency values map to lowercase
+///     strings. EventKit guarantees exactly these four (the enum has no other
+///     cases), so the switch is exhaustive.
+///   - "interval": EventKit guarantees a positive integer (rules cannot be
+///     constructed with interval 0 or negative values).
+///   - "firstDayOfTheWeek" is deliberately NOT serialized: it only affects
+///     weekly expansion order and the Palm device has no concept of it.
+///   - Selector lists: EventKit returns nil for selectors not valid for the
+///     rule's frequency (e.g. daysOfTheWeek on a daily rule); the payload
+///     contract requires [] instead of null, because [] means "selector not
+///     used" to the Elixir mapper.
+///   - "days_of_the_week": each entry is {"week": <int>, "day": "MO"...}.
+///     The week number passes through AS-IS. EventKit's documented range is
+///     0 or (+/-)1..53: 0 means "every such weekday" (ordinals are
+///     meaningless for that entry), positive values are the nth week, and
+///     NEGATIVE values count from the end — for a monthly rule -1 is
+///     documented as the LAST week of the month. EventKit documents nothing
+///     special about week 5: it stays a literal "fifth", which a month
+///     frequently does not have, and the ratified representability law
+///     (monthly-by-day may select "first to fourth, or last") makes it the
+///     Elixir mapper's job to reject it. The pass-through is intentionally
+///     lossless here so that the "last" ordinal (-1) survives to Elixir.
+///   - "count"/"until": EventKit's EKRecurrenceEnd is exclusive-or — an end
+///     built with a date has endDate set and occurrenceCount 0; an end built
+///     with a count has occurrenceCount > 0 and a nil endDate; a rule with no
+///     end has a nil recurrenceEnd. All three cases map onto the payload's
+///     count/until null pair.
+func canonicalRecurrenceRulePayload(for rule: EKRecurrenceRule, timeZone: TimeZone) -> [String: Any] {
+    var end: [String: Any] = [
+        "count": NSNull(),
+        "until": NSNull(),
+    ]
+    if let endDate = rule.recurrenceEnd?.endDate {
+        // Date-based end: until is the date part in the sync timezone
+        // (calendar timezone where EventKit offers one, else Mac system).
+        end = ["count": NSNull(), "until": dateString(endDate, in: timeZone)]
+    } else if let recurrenceEnd = rule.recurrenceEnd, recurrenceEnd.occurrenceCount > 0 {
+        // Count-based end: EventKit guarantees the count is positive.
+        end = ["count": Int(recurrenceEnd.occurrenceCount), "until": NSNull()]
+    }
+
+    return [
+        "frequency": frequencyString(rule.frequency),
+        "interval": rule.interval,
+        "days_of_the_week": (rule.daysOfTheWeek ?? []).map { entry in
+            [
+                // weekNumber is always populated (0 for plain weekday entries);
+                // see the doc comment above for the pass-through semantics.
+                "week": entry.weekNumber,
+                "day": dayOfWeekCode(entry.dayOfTheWeek),
+            ]
+        },
+        "days_of_the_month": (rule.daysOfTheMonth ?? []).map { $0.intValue },
+        "days_of_the_year": (rule.daysOfTheYear ?? []).map { $0.intValue },
+        "weeks_of_the_year": (rule.weeksOfTheYear ?? []).map { $0.intValue },
+        "months": (rule.monthsOfTheYear ?? []).map { $0.intValue },
+        "set_positions": (rule.setPositions ?? []).map { $0.intValue },
+        "count": end["count"] ?? NSNull(),
+        "until": end["until"] ?? NSNull(),
+    ]
+}
+
+/// The lowercase frequency string for an EKRecurrenceFrequency. The payload
+/// contract pins these four spellings; they feed the representability
+/// decision tree in the Elixir RecurrenceMapper.
+func frequencyString(_ frequency: EKRecurrenceFrequency) -> String {
+    switch frequency {
+    case .daily: return "daily"
+    case .weekly: return "weekly"
+    case .monthly: return "monthly"
+    case .yearly: return "yearly"
+    @unknown default: return "daily"
+    }
+}
+
+/// The event's recurrence rule as the canonical payload value: the canonical
+/// object, or JSON null when the event does not recur.
+///
+/// PLATFORM NOTE: macOS EventKit exposes `recurrenceRules` (an array, on
+/// EKCalendarItem), not the iOS-style singular `recurrenceRule`. Apple's
+/// Calendar UI only ever writes a single rule per event, so the array holds
+/// one rule for everything the sync will see in practice. For the exotic
+/// remainder (multi-RRULE events imported from foreign ICS files) the pinned
+/// payload has no representation — it cannot express a second rule. This
+/// code serializes the first rule rather than returning null, because a null
+/// would make the Elixir converter treat a recurring event as a plain one and
+/// write a single misleading record; the first rule at least carries the
+/// event's real cadence. The multi-rule case needs a contract AMEND (either
+/// a marker key or an explicit :unsupported_recurrence_rule classification
+/// on the Elixir side); until then it is flagged in the task-2 report.
+func recurrenceRulePayload(for event: EKEvent, timeZone: TimeZone) -> Any {
+    guard let rule = event.recurrenceRules?.first else {
+        return NSNull()
+    }
+    return canonicalRecurrenceRulePayload(for: rule, timeZone: timeZone)
+}
+
 
 func getSelectedCalendars(named calendarName: String?, store: EKEventStore) -> [EKCalendar]? {
     // Fetch all calendars
