@@ -1,0 +1,232 @@
+# Datebook One-Way Sync (Apple → Palm) — Laws
+
+How to read this file:
+
+- Bulleted rules are global laws. All global laws must be true together.
+- Numbered rules are one decision tree. Exactly one numbered branch must be
+  true for each Apple calendar event.
+- "The device" is the connected Palm. "A push candidate" is a calendar event
+  that the sync worker selected for a write. "Day Start" and "Day End" are
+  the day start and day end hours from the Date Book preferences of the
+  device.
+- The alarm laws are NOT in this file. They live in
+  docs/contracts/ek-alarms-to-palm/. The username and user_id laws live in
+  docs/contracts/palm-identity-onboarding/laws.md. This file does not
+  restate them.
+- Status: DRAFT. The engineer has not signed this file. No implementation
+  work may start before the signature (gate chain: DRAFT → RATIFY → BUILD →
+  VERIFY).
+
+## Global laws
+
+### Direction and scope
+
+- Events flow from Apple Calendar to the device. The device is never the
+  source of an event. (The reverse direction is a different contract.)
+- The device must not get a record for an Apple calendar event that the
+  device cannot hold without distortion. When a law below stops a write, the
+  system must say so with a named error. The system must not write partial
+  or approximate data as if it were the original event.
+
+### Time frame
+
+- The system writes every event time in the Mac's local timezone. The device
+  must run the same timezone as the Mac. When the device timezone differs,
+  the device shows wrong wall-clock times. (GAP — see gaps: the device
+  timezone is not readable over the current NIF surface.)
+
+### Sync window
+
+- By default, the system must not push an event whose end date is in the
+  past. When the sync runs with sync_expired set to true, the system pushes
+  all events regardless of date. An event outside the window is not an
+  error. An event outside the window gets no join row.
+  (Enforced: AppointmentWorker list_unsynced_for_device + sync config.
+  Failure shape: none — exclusion is normal behavior.)
+
+### Deletion
+
+- The system must never push an event that carries the deleted flag.
+  (Enforced: the unsynced query. Failure shape: a deleted event that reaches
+  the write path is a contract violation, caught by test.)
+- For a deleted event with a join row and rec_id other than 0, the system
+  must delete the device record. When the delete succeeds, the system must
+  remove the join row. When the device answers "record not found", the
+  system must treat the answer as success and remove the join row, and the
+  system must log a warning. When the delete fails for another reason, the
+  system must keep the join row, and the next sync retries the delete.
+  (Enforced: AppointmentWorker deletion pass + the new delete_record NIF.
+  Failure shape: a deleted Apple event with a surviving device record after
+  a successful sync is a contract violation.)
+- The deletion of a whole series must delete the one device record that
+  holds the series. The deletion of one occurrence must add the occurrence
+  date to the exception list and re-write the record in place under its
+  rec_id. (Enforced: delete path and exception update path. Failure shape:
+  leftover occurrences on the device are a contract violation.)
+
+### Device database and version split
+
+- The system must hold one rule for the database choice: devices with
+  Palm OS 5.2 and newer (rom_version >= 0x05020000) use CalendarDB-PDat and
+  the CalendarDB write path. Older devices use DatebookDB and the DateBook
+  v1 write path.
+- When CalendarDB-PDat does not open on a device with Palm OS 5.2 or newer,
+  the sync must stop for this worker with the error
+  :calendar_db_unavailable. The system must not fall back to DatebookDB. The
+  error message must tell the operator to start the Calendar application
+  once on the device and sync again. (Enforced: AppointmentWorker
+  write_records. Failure shape: pending events get failed join rows and are
+  retried next sync.)
+
+### Categories
+
+- Every written record must carry the category that matches the name of the
+  Apple calendar of its event.
+- The system must read the device category list once per sync. The system
+  must match the calendar name byte for byte after cutting it to 15
+  characters. When no category holds the name and a free slot exists, the
+  system must create the category with that name. When no slot is free, the
+  system must write category 0 ("Unfiled") and must log a warning.
+- The system must write categories on every Palm OS version. (The stock Date
+  Book application on old devices hides them. Third-party calendar
+  applications use them.)
+- Two Apple calendars that cut to the same 15 characters share one Palm
+  category. (GAP — see gaps.)
+
+### Location
+
+- On devices with Palm OS 5.2 and newer, the system must write the location
+  to the native location field of CalendarDB-PDat.
+- On older devices, the system must append the location to the note as a new
+  line with the form "Location: <value>". The location must never disappear
+  without a trace on any device.
+- The note is built in this order: the event note, then the URL line, then
+  the location line (pre-5.2 only). The note is cut at 4000 characters.
+
+### Data that never propagates
+
+- The system must not propagate availability/busy status. The device has no
+  concept for it. (Documented limitation, engineer decision.)
+- The system must not propagate attendees. (Known limitation, kept from the
+  gap analysis.)
+
+### Encoding and byte limits
+
+- Every string written to the device must be encoded ISO-8859-1. The system
+  must not write UTF-8 bytes. (GAP — see gaps: the current fallback for
+  unconvertible strings writes the unconverted string.)
+- The device stores the repeat frequency as one byte. The system must not
+  write a repeat frequency above 255. An Apple rule with an interval above
+  255 is unrepresentable. (Enforced: the recurrence mapper. Failure shape:
+  :unsupported_recurrence_rule.)
+
+### Day frame for all-day events
+
+- The begin of an all-day record must be the Day Start hour of the device,
+  at minute 00. The end must be the Day End hour of the device, at minute
+  00. The system must read Day Start and Day End once per sync from the
+  Date Book preferences of the device. (New NIF: read preference. Open item:
+  the fallback when the pref read fails — see review questions.)
+- The system must not write the timeless flag for an Apple all-day event.
+  Apple has no "no-time" events. The timeless flag is free for the Palm →
+  Apple direction. (One exception: branch 3.2 of the decision tree.)
+
+## Classification decision tree
+
+For every push candidate, the rules below run in order. Rule 1 applies
+before rule 2 and rule 3. Exactly one branch must hold.
+
+1. If the event carries a recurrence rule:
+
+   1. If the rule is representable AND the event base fits one day:
+
+      A "representable" rule uses a daily, weekly, monthly-by-day,
+      monthly-by-date, or yearly frequency; the interval is 255 or less; a
+      weekly rule selects weekdays only; a monthly-by-day rule selects one
+      ordinal weekday (first to fourth, or last); a monthly-by-date rule
+      selects one day of the month; a yearly rule repeats one date.
+      "Fits one day" has the same meaning as in rule 3.1 (same-day pair, or
+      an overnight pair with an end time before the begin time).
+
+      The system writes a repeat record: the base pair per rule 2 or 3, plus
+      the repeat fields. When the rule ends after N occurrences (COUNT), the
+      system must compute the date of the Nth occurrence and must write it
+      as the repeat end. When the Nth occurrence is beyond the date range of
+      the device, the system must write the repeat end at the last date of
+      the device range. When the rule ends by date, the repeat end is that
+      date. When the rule has no end, repeat_forever is true. The system
+      must write every exception date of the series. The record size of the
+      device bounds the exception list: a record that does not fit fails the
+      write, and the join row records the failure.
+
+   2. If the rule is not representable — the rule uses an hourly or minutely
+      frequency, or BYSETPOS, or more than one BYDAY ordinal ("2nd and 4th
+      Tuesday"), or more than one BYMONTHDAY value, or a yearly rule with
+      month and weekday combinations, or an interval above 255 — OR the
+      event spans more than one day and carries a recurrence rule (the
+      device cannot repeat a multi-day span):
+
+      The converter must return {:error, :unsupported_recurrence_rule} with
+      the event headline and date in the payload. Nothing is written. The
+      worker logs the failure and returns the payload (a future UI shows the
+      failed dates). The join row keeps rec_id 0, and the next sync retries.
+
+2. If the event carries no recurrence rule and is an all-day event
+   (isAllDay is true):
+
+   1. If the event fits in one day: the system writes a timed record with
+      begin = Day Start and end = Day End. The timeless flag stays false.
+
+   2. If the event spans several days: the system writes the same Day Start
+      to Day End pair with repeat type Daily, frequency 1, and repeat end =
+      the last day of the event. Every day of the span shows the all-day
+      record.
+
+3. If the event carries no recurrence rule and is a timed event:
+
+   1. If the event fits in one day: the system writes a plain record with
+      begin and end from the event. "Fits one day" means: the end falls on
+      the same date as the begin, or the end falls on the next date and the
+      end time is before the begin time (the Palm overnight convention: the
+      device reads an end before the begin as "next day").
+
+   2. If the event spans more than one day beyond the overnight convention:
+      the system writes a timeless record (timeless flag true) with repeat
+      type Daily, frequency 1, and repeat end = the last day of the event.
+      The system must log a warning. The device does not show the start and
+      end times of this event. (Documented tradeoff, engineer decision: a
+      clean "this happens on these days" beats distorted clock times.)
+
+## Gaps and limits that live in this file
+
+- Device timezone: not readable over the current NIF surface. Times are
+  Mac-local. The device must run the same timezone as the Mac.
+- Unrepresentable recurrence rules: skipped with
+  :unsupported_recurrence_rule. The payload carries the headline and date
+  for a future cleanup UI.
+- Multi-day timed events lose their clock times (branch 3.2, warned).
+- Availability and attendees: no Palm concept, never propagated.
+- Attachments: deferred to #37. Nothing in this contract syncs them.
+- Category names cut to 15 characters can collide. Colliding calendars share
+  one category. 16 slots exist. When all slots are taken, new calendars go
+  to "Unfiled" with a warning.
+- Encoding: a string that Codepagex cannot convert to ISO-8859-1 falls
+  back to the unconverted string today. The fallback writes UTF-8 bytes to
+  the device. (Flagged for the RATIFY review.)
+- A series with so many exceptions that the record exceeds the device record
+  size fails the write. The join row records the failure.
+
+## Review questions for RATIFY (engineer decides before BUILD)
+
+1. Description length: the device Date Book shows a one-line description.
+   Proposal: cut the description at 255 bytes and log a warning. VERIFY on
+   hardware whether the device tolerates more.
+2. Day Start / Day End read failure: proposal — fall back to the Palm
+   factory defaults (Day Start 8, Day End 17) and log a warning.
+3. Pref creator and ID for the Date Book preferences: PumpkinOS code reads
+   them with creator 'date' (sysFileCDatebook) and pref ID 'DB', but the
+   shown code carries a WristPDA variant (WPdaCreator). Verify against the
+   real Palm SDK constants and on hardware (TX, Palm OS 5.4) before BUILD.
+4. COUNT clamping: a series with N occurrences beyond the device date range
+   gets repeat end = last device date (law 1.1 as drafted). Alternative:
+   treat as unrepresentable. The draft keeps the clamp.
