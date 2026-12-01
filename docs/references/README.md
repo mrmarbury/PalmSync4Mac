@@ -15,6 +15,7 @@ them.
 | `palm-sdk/DateBook2-Datebook.c` | PumpkinOS `src/DateBook2/Datebook.c` — confirms the identical pref path (sysFileCDatebook, pref ID 0x00) in the Calendar-era app | same as above |
 | `pilot-link/pi-datebook.h` | [pilot-link](https://github.com/desrod/pilot-link) `include/pi-datebook.h` — DateBook DB struct + repeat/alarm enums | pilot-link (LGPL) |
 | `pilot-link/pi-datebook.c` | pilot-link `libpisock/datebook.c` — pack/unpack wire format (byte sizes) | same as above |
+| `pilot-link/pi-appinfo.h` | pilot-link `include/pi-appinfo.h` — CategoryAppInfo layout (16 slots, 15 chars + null, unique IDs) | same as above |
 | `pilot-link/pi-calendar.h` | pilot-link `include/pi-calendar.h` — CalendarDB-PDat struct (location, tz, blob) | same as above |
 | `pilot-link/pi-calendar.c` | pilot-link `libpisock/calendar.c` — CalendarDB-PDat pack/unpack | same as above |
 
@@ -36,5 +37,14 @@ them.
   Palm handhelds.
 - CalendarDB-PDat (Palm OS 5.2+, `pi-calendar.h`): native `location`,
   `blob` slots, `tz` (pilot-link writes ours as NULL)
+
+- Category AppInfo: 16 slots of 15 characters + null, unique IDs per slot
+  (device-side 0–127), rename flags (`pi-appinfo.h` `CategoryAppInfo_t`)
+- Packed date word: 2 bytes — 7 bits year from 1904, 4 bits month, 5 bits
+  day; representable range 1904–2031 (`pi-datebook.c` pack/unpack; used by
+  begin, repeat end and exceptions)
+- Description and note: variable-length strings in the record format —
+  pilot-link packs them as given, no length cap anywhere in the chain
+  (`pi-datebook.c`; only the device record size bounds a record)
 
 Do not edit these files. Refresh by re-fetching from the sources above.

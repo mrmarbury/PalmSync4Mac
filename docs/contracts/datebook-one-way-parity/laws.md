@@ -87,6 +87,9 @@ How to read this file:
   characters. When no category holds the name and a free slot exists, the
   system must create the category with that name. When no slot is free, the
   system must write category 0 ("Unfiled") and must log a warning.
+  (Layout verified from the pilot-link CategoryAppInfo source in
+  docs/references/: 16 slots of 15 characters plus null, unique IDs per
+  slot, rename flags. Slot 0 is "Unfiled".)
 - The system must write categories on every Palm OS version. (The stock Date
   Book application on old devices hides them. Third-party calendar
   applications use them.)
@@ -115,11 +118,21 @@ How to read this file:
 - Every string written to the device must be encoded ISO-8859-1. The system
   must not write UTF-8 bytes. (GAP — see gaps: the current fallback for
   unconvertible strings writes the unconverted string.)
-- The system must cut the description at 255 bytes. When the system cuts a
-  description, it must log a warning. (Enforced: the converter. Failure
-  shape: the device never holds a description longer than one line.
-  Engineer decision R1, 2026-12-01. VERIFY on hardware whether the device
-  tolerates more; loosen only with a ratified law change.)
+- The system must write the description in full. The interface library and
+  the record format set no limit on the description length. (Verified from
+  the pilot-link pack and unpack code in docs/references/: the description
+  is a variable-length string, packed as given — no cut, no cap.) The
+  device record size bounds the description: a record that does not fit
+  fails the write, and the join row records the failure, as with the
+  exception list. (Engineer decision R1, revised 2026-12-01 after
+  verification. An earlier draft capped at 255 bytes on a false premise:
+  no Palm format limit exists.)
+- The device stores a date as one 2-byte word: 7 bits hold the year,
+  counted from 1904; 4 bits hold the month; 5 bits hold the day. The
+  device can hold dates from 1904 through 2031. The system must not write
+  a date outside this range. (Verified from the pilot-link pack and
+  unpack code in docs/references/. Begin, repeat end and exceptions use
+  this word. This is the "device date range" of the COUNT law below.)
 - The device stores the repeat frequency as one byte. The system must not
   write a repeat frequency above 255. An Apple rule with an interval above
   255 is unrepresentable. (Enforced: the recurrence mapper. Failure shape:
@@ -175,8 +188,8 @@ read failed (global law above), every all-day push candidate stops with
       the repeat fields. When the rule ends after N occurrences (COUNT), the
       system must compute the date of the Nth occurrence and must write it
       as the repeat end. When the Nth occurrence is beyond the date range of
-      the device, the system must write the repeat end at the last date of
-      the device range and must return a warning with the event headline
+      the device (1904 through 2031), the system must write the repeat end
+      at 2031-12-31 and must return a warning with the event headline
       (UI collection). When the rule ends by date, the repeat end is that
       date. When the rule has no end, repeat_forever is true. The system
       must write every exception date of the series. The record size of the
@@ -244,8 +257,13 @@ read failed (global law above), every all-day push candidate stops with
 
 Engineer review session 2026-12-01. All review questions answered:
 
-1. **Description length** (R1): cut at 255 bytes, log a warning. Loosening
-   after the hardware probe requires a ratified law change (AMEND gate).
+1. **Description length** (R1): no cap — the description syncs in full.
+   Verified against the pilot-link pack/unpack code before the decision:
+   neither the interface library nor the record format limits the
+   description; only the device record size bounds it (same law family as
+   the exceptions). An earlier 255-byte cut was proposed on a false
+   premise (an unverified "Palm limit" that does not exist) and was
+   withdrawn during the engineer review.
 2. **Day Start / Day End read failure** (R2): no factory-default fallback.
    All-day push candidates stop with :day_frame_unavailable, payload for
    UI collection, retried next sync.
