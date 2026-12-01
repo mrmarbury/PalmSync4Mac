@@ -205,7 +205,8 @@ defmodule PalmSync4Mac.Entity.EventKit.CalendarEventRecurrenceTest do
     end
 
     test "changed multi_recurrence_rule updates and bumps the version" do
-      {:ok, event} = create_event(%{multi_recurrence_rule: false, recurrence_rule: @canonical_rule})
+      {:ok, event} =
+        create_event(%{multi_recurrence_rule: false, recurrence_rule: @canonical_rule})
 
       {:ok, updated} =
         upsert_event(event.apple_event_id, %{
@@ -220,7 +221,8 @@ defmodule PalmSync4Mac.Entity.EventKit.CalendarEventRecurrenceTest do
     end
 
     test "identical values with the same last_modified stay stale (no version bump)" do
-      {:ok, event} = create_event(%{recurrence_rule: @canonical_rule, exception_dates: ["2026-12-25"]})
+      {:ok, event} =
+        create_event(%{recurrence_rule: @canonical_rule, exception_dates: ["2026-12-25"]})
 
       result =
         upsert_event(event.apple_event_id, %{

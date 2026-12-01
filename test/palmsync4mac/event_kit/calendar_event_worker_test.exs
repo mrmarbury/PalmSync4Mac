@@ -392,7 +392,11 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
         capture_log([level: :debug], fn ->
           sync_once(
             pid,
-            [classification_event_fixture(apple_id, %{"recurrence_rule" => "FREQ=WEEKLY;BYDAY=MO"})]
+            [
+              classification_event_fixture(apple_id, %{
+                "recurrence_rule" => "FREQ=WEEKLY;BYDAY=MO"
+              })
+            ]
           )
         end)
 
@@ -408,7 +412,9 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
 
       log =
         capture_log([level: :debug], fn ->
-          sync_once(pid, [classification_event_fixture(apple_id, %{"exception_dates" => "2026-12-25"})])
+          sync_once(pid, [
+            classification_event_fixture(apple_id, %{"exception_dates" => "2026-12-25"})
+          ])
         end)
 
       row = fetch_event(apple_id)
@@ -423,7 +429,9 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
 
       log =
         capture_log([level: :debug], fn ->
-          sync_once(pid, [classification_event_fixture(apple_id, %{"multi_recurrence_rule" => "true"})])
+          sync_once(pid, [
+            classification_event_fixture(apple_id, %{"multi_recurrence_rule" => "true"})
+          ])
         end)
 
       row = fetch_event(apple_id)
@@ -469,10 +477,12 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
       assert row.exception_dates == []
       assert row.multi_recurrence_rule == false
 
-      refute log =~ "is_all_day"
-      refute log =~ "recurrence_rule"
-      refute log =~ "exception_dates"
-      refute log =~ "multi_recurrence_rule"
+      # The field names can't be grepped here — the SQL debug logging of the
+      # INSERT itself contains every column name — so the cleaner's
+      # distinctive message tails prove silence instead.
+      refute log =~ "is not a boolean"
+      refute log =~ "is not a rule object"
+      refute log =~ "storing no exception dates"
     end
 
     # A list of dates with one unparseable string is not a SHAPE problem the

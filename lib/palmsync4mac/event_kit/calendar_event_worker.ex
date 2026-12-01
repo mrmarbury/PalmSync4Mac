@@ -65,15 +65,23 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
         Enum.each(data["events"], fn cal_date ->
           {raw_alarms, cleaned} = clean_event_alarms(cal_date, default)
           log_alarm_cleaning(cal_date["apple_event_id"], raw_alarms)
+          classification = clean_event_classification(cal_date)
 
           try do
             PalmSync4Mac.Entity.EventKit.CalendarEvent
             |> Ash.Changeset.new()
             |> Ash.Changeset.set_argument(:new_last_modified, cal_date["last_modified"])
             |> Ash.Changeset.set_argument(:new_alarms_seconds, cleaned)
+            |> Ash.Changeset.set_argument(:new_is_all_day, classification.is_all_day)
+            |> Ash.Changeset.set_argument(:new_recurrence_rule, classification.recurrence_rule)
+            |> Ash.Changeset.set_argument(:new_exception_dates, classification.exception_dates)
+            |> Ash.Changeset.set_argument(
+              :new_multi_recurrence_rule,
+              classification.multi_recurrence_rule
+            )
             |> Ash.Changeset.for_create(
               :create_or_update,
-              Map.put(cal_date, "alarms_seconds", cleaned)
+              event_params(cal_date, cleaned, classification)
             )
             |> Ash.create!()
           rescue
@@ -113,6 +121,112 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
 
         {[], []}
     end
+  end
+
+  # The attribute params sent to create_or_update. Built from the raw payload
+  # with the cleaned values merged over their keys, so a degraded payload
+  # stores exactly what the upsert mirror arguments compare against. The
+  # port still sends a "calendar_timezone" key that no resource attribute
+  # exists for (engineer decision: macOS EventKit exposes no
+  # calendar-timezone API, so the field was removed from the contract) —
+  # Ash >= 3.37 rejects unknown inputs with NoSuchInput, so the key is
+  # dropped here to keep the payload ingestible.
+  defp event_params(cal_date, cleaned_alarms, classification) do
+    cal_date
+    |> Map.merge(%{
+      "alarms_seconds" => cleaned_alarms,
+      "is_all_day" => classification.is_all_day,
+      "recurrence_rule" => classification.recurrence_rule,
+      "exception_dates" => classification.exception_dates,
+      "multi_recurrence_rule" => classification.multi_recurrence_rule
+    })
+    |> Map.drop(["calendar_timezone"])
+  end
+
+  # Trust boundary for the port payload's classification keys, mirroring
+  # clean_event_alarms/2. The Swift port normally delivers a boolean, a rule
+  # object or null, a list of YYYY-MM-DD strings, and a boolean — but a port
+  # binary older than the classification payload omits all four keys, and
+  # protocol drift could deliver anything else. A malformed value degrades
+  # to the same safe default a missing key already means (false, nil, [],
+  # false) with a debug note; a missing key IS that default and stays
+  # silent. The cleaned values feed both the stored attributes and the
+  # new_* upsert mirror arguments, so a degraded payload goes stale on
+  # re-sync exactly the way it stores. Nothing here raises: a crash would
+  # abort the sync of every remaining calendar and repeat on the next
+  # autosync tick.
+  defp clean_event_classification(cal_date) do
+    event_id = cal_date["apple_event_id"]
+
+    %{
+      is_all_day: clean_is_all_day(cal_date["is_all_day"], event_id),
+      recurrence_rule: clean_recurrence_rule(cal_date["recurrence_rule"], event_id),
+      exception_dates: clean_exception_dates(cal_date["exception_dates"], event_id),
+      multi_recurrence_rule:
+        clean_multi_recurrence_rule(cal_date["multi_recurrence_rule"], event_id)
+    }
+  end
+
+  # Date strings inside exception_dates are deliberately NOT validated here:
+  # the {:array, :date} attribute cast catches an unparseable entry as a
+  # changeset error, which the existing rescue branch turns into a skipped
+  # event (retried next sync) instead of silently dropping one occurrence
+  # from a recurring event.
+  defp clean_exception_dates(nil, _event_id), do: []
+
+  defp clean_exception_dates(raw, _event_id) when is_list(raw), do: raw
+
+  defp clean_exception_dates(raw, event_id) do
+    Logger.debug(
+      "exception_dates for event #{inspect(event_id)} is not a list " <>
+        "(got #{inspect(raw)}); storing no exception dates"
+    )
+
+    []
+  end
+
+  # A plain map is the port's serialized rule object and is stored verbatim
+  # (fixed literal keys, nils included) — the converter's RecurrenceMapper
+  # reads it back from the stored resource. Structs are excluded: they are
+  # not JSON-encodable and would fail at the :map dump, so they degrade to
+  # "no rule" like any other malformed shape.
+  defp clean_recurrence_rule(nil, _event_id), do: nil
+
+  defp clean_recurrence_rule(raw, _event_id) when is_map(raw) and not is_struct(raw), do: raw
+
+  defp clean_recurrence_rule(raw, event_id) do
+    Logger.debug(
+      "recurrence_rule for event #{inspect(event_id)} is not a rule object " <>
+        "(got #{inspect(raw)}); storing no recurrence rule"
+    )
+
+    nil
+  end
+
+  defp clean_is_all_day(nil, _event_id), do: false
+
+  defp clean_is_all_day(raw, _event_id) when is_boolean(raw), do: raw
+
+  defp clean_is_all_day(raw, event_id) do
+    Logger.debug(
+      "is_all_day for event #{inspect(event_id)} is not a boolean " <>
+        "(got #{inspect(raw)}); storing false"
+    )
+
+    false
+  end
+
+  defp clean_multi_recurrence_rule(nil, _event_id), do: false
+
+  defp clean_multi_recurrence_rule(raw, _event_id) when is_boolean(raw), do: raw
+
+  defp clean_multi_recurrence_rule(raw, event_id) do
+    Logger.debug(
+      "multi_recurrence_rule for event #{inspect(event_id)} is not a boolean " <>
+        "(got #{inspect(raw)}); storing false"
+    )
+
+    false
   end
 
   # Cleaning events (discarded positives, default substitution) are routine
