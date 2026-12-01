@@ -140,10 +140,10 @@ int dlp_WriteRecord(int sd, int dbhandle, int flags, recordid_t recuid,
     (void)dbhandle;
     (void)flags;
     (void)recuid;
-    (void)catid;
     (void)databuf;
     (void)datasize;
     mock_state.dlp_WriteRecord_call_count++;
+    mock_state.last_WriteRecord_catid = catid;
     if (newrecuid && mock_state.dlp_WriteRecord_return >= 0) {
         *newrecuid = mock_state.mock_new_rec_id;
     }
@@ -184,6 +184,21 @@ int pack_CalendarEvent(const CalendarEvent_t *e, pi_buffer_t *buf, calendarType 
         }
     }
     return mock_state.pack_CalendarEvent_return;
+}
+
+int dlp_DeleteRecord(int sd, int dbhandle, int all, recordid_t recuid) {
+    (void)sd;
+    (void)dbhandle;
+    mock_state.dlp_DeleteRecord_call_count++;
+    mock_state.last_DeleteRecord_all = all;
+    mock_state.last_DeleteRecord_recuid = recuid;
+    return mock_state.dlp_DeleteRecord_return;
+}
+
+int pi_palmos_error(int sd) {
+    (void)sd;
+    mock_state.pi_palmos_error_call_count++;
+    return mock_state.pi_palmos_error_return;
 }
 
 void new_CalendarEvent(CalendarEvent_t *event) {

@@ -72,6 +72,26 @@ UNIFEX_TERM make_error_term(int client_sd, int parent_sd, int result,
     return term;
 }
 
+/*
+ * Stub of the Unifex result builder for the dedicated not_found variant.
+ * The "record not found" answer of the device is a SUCCESS-shaped outcome
+ * for the sync (the join row must still be removed), so it gets its own
+ * result kind that tests can distinguish from RESULT_ERROR.
+ */
+UNIFEX_TERM make_not_found_term(int client_sd) {
+    UNIFEX_TERM term;
+    term.data.kind = RESULT_NOT_FOUND;
+    term.data.client_sd = client_sd;
+    term.data.parent_sd = -1;
+    term.data.result = 0;
+    term.data.db_handle = 0;
+    term.data.rec_id = 0;
+    term.data.palm_date_time = 0;
+    term.data.message = NULL;
+    result_recorder.last_result = term;
+    return term;
+}
+
 /* pilot_connect */
 UNIFEX_TERM pilot_connect_result_ok(UnifexEnv *env, int client_sd, int parent_sd) {
     (void)env;
@@ -218,6 +238,22 @@ UNIFEX_TERM write_calendar_record_result_ok(UnifexEnv *env, int client_sd, int r
 }
 
 UNIFEX_TERM write_calendar_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message) {
+    (void)env;
+    return make_error_term(client_sd, -1, result, message);
+}
+
+/* delete_record */
+UNIFEX_TERM delete_record_result_ok(UnifexEnv *env, int client_sd, int result) {
+    (void)env;
+    return make_ok_term(client_sd, -1, result, 0, 0, 0);
+}
+
+UNIFEX_TERM delete_record_result_not_found(UnifexEnv *env, int client_sd) {
+    (void)env;
+    return make_not_found_term(client_sd);
+}
+
+UNIFEX_TERM delete_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message) {
     (void)env;
     return make_error_term(client_sd, -1, result, message);
 }

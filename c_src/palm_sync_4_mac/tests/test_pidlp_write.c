@@ -59,6 +59,7 @@ static appointment make_test_appointment(void) {
     a.note = strdup("Test note");
     a.location = NULL;
     a.rec_id = 0;
+    a.category = 0;
     return a;
 }
 
@@ -231,4 +232,164 @@ void test_write_calendar_record_resources_freed(void) {
     free(a.description);
     free(a.note);
     free(a.location);
+}
+
+/*
+ * Category forwarding tests.
+ *
+ * The Palm record attributes byte carries the category in its low four
+ * bits; dlp_WriteRecord's catid argument is that byte. A category value
+ * outside 0-15 would smear the other attribute flags (dirty, deleted,
+ * secret) and corrupt the record, so the NIF must clamp with a stderr
+ * warning instead of passing the raw value through.
+ */
+void test_write_datebook_record_forwards_category(void) {
+    UnifexEnv env;
+    appointment a = make_test_appointment();
+    a.category = 7;
+    mock_state.pack_Appointment_return = 16;
+    mock_state.dlp_WriteRecord_return = 0;
+
+    UNIFEX_TERM result = write_datebook_record(&env, 10, 1, a);
+
+    TEST_ASSERT_EQUAL(RESULT_OK, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(1, mock_state.dlp_WriteRecord_call_count);
+    TEST_ASSERT_EQUAL(7, mock_state.last_WriteRecord_catid);
+    free(a.description);
+    free(a.note);
+}
+
+void test_write_calendar_record_forwards_category(void) {
+    UnifexEnv env;
+    appointment a = make_test_appointment();
+    a.category = 12;
+    mock_state.pack_CalendarEvent_return = 16;
+    mock_state.dlp_WriteRecord_return = 0;
+
+    UNIFEX_TERM result = write_calendar_record(&env, 10, 1, a);
+
+    TEST_ASSERT_EQUAL(RESULT_OK, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(1, mock_state.dlp_WriteRecord_call_count);
+    TEST_ASSERT_EQUAL(12, mock_state.last_WriteRecord_catid);
+    free(a.description);
+    free(a.note);
+}
+
+void test_write_datebook_record_category_zero_is_unfiled(void) {
+    UnifexEnv env;
+    appointment a = make_test_appointment();
+    a.category = 0;
+    mock_state.pack_Appointment_return = 16;
+    mock_state.dlp_WriteRecord_return = 0;
+
+    write_datebook_record(&env, 10, 1, a);
+
+    TEST_ASSERT_EQUAL(0, mock_state.last_WriteRecord_catid);
+    free(a.description);
+    free(a.note);
+}
+
+void test_write_datebook_record_category_clamped_high(void) {
+    UnifexEnv env;
+    appointment a = make_test_appointment();
+    a.category = 99;
+    mock_state.pack_Appointment_return = 16;
+    mock_state.dlp_WriteRecord_return = 0;
+
+    write_datebook_record(&env, 10, 1, a);
+
+    TEST_ASSERT_EQUAL(15, mock_state.last_WriteRecord_catid);
+    free(a.description);
+    free(a.note);
+}
+
+void test_write_datebook_record_category_clamped_negative(void) {
+    UnifexEnv env;
+    appointment a = make_test_appointment();
+    a.category = -3;
+    mock_state.pack_Appointment_return = 16;
+    mock_state.dlp_WriteRecord_return = 0;
+
+    write_datebook_record(&env, 10, 1, a);
+
+    TEST_ASSERT_EQUAL(0, mock_state.last_WriteRecord_catid);
+    free(a.description);
+    free(a.note);
+}
+
+void test_write_calendar_record_category_clamped_high(void) {
+    UnifexEnv env;
+    appointment a = make_test_appointment();
+    a.category = 16;
+    mock_state.pack_CalendarEvent_return = 16;
+    mock_state.dlp_WriteRecord_return = 0;
+
+    write_calendar_record(&env, 10, 1, a);
+
+    TEST_ASSERT_EQUAL(15, mock_state.last_WriteRecord_catid);
+    free(a.description);
+    free(a.note);
+}
+
+/*
+ * delete_record tests.
+ *
+ * The deletion law treats the device's "record not found" answer as
+ * success (the join row is still removed), so the NIF must map
+ * PI_ERR_DLP_PALMOS + pi_palmos_error() == dlpErrNotFound onto the
+ * dedicated not_found result and never onto the generic error.
+ */
+void test_delete_record_success(void) {
+    UnifexEnv env;
+    mock_state.dlp_DeleteRecord_return = 0;
+
+    UNIFEX_TERM result = delete_record(&env, 10, 3, 12345);
+
+    TEST_ASSERT_EQUAL(1, mock_state.dlp_DeleteRecord_call_count);
+    TEST_ASSERT_EQUAL(0, mock_state.last_DeleteRecord_all);
+    TEST_ASSERT_EQUAL(12345, mock_state.last_DeleteRecord_recuid);
+    TEST_ASSERT_EQUAL(0, mock_state.pi_palmos_error_call_count);
+    TEST_ASSERT_EQUAL(RESULT_OK, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(0, result_recorder.last_result.data.result);
+}
+
+void test_delete_record_not_found_maps_to_dedicated_label(void) {
+    UnifexEnv env;
+    mock_state.dlp_DeleteRecord_return = PI_ERR_DLP_PALMOS;
+    mock_state.pi_palmos_error_return = dlpErrNotFound;
+
+    UNIFEX_TERM result = delete_record(&env, 10, 3, 999);
+
+    TEST_ASSERT_EQUAL(1, mock_state.pi_palmos_error_call_count);
+    TEST_ASSERT_EQUAL(RESULT_NOT_FOUND, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(10, result_recorder.last_result.data.client_sd);
+}
+
+void test_delete_record_palmos_other_error_is_generic_error(void) {
+    UnifexEnv env;
+    /* The device answered, but with a different Palm OS error: this must
+     * NOT be treated as not-found, or the sync would silently drop
+     * records it failed to delete. */
+    mock_state.dlp_DeleteRecord_return = PI_ERR_DLP_PALMOS;
+    mock_state.pi_palmos_error_return = dlpErrReadOnly;
+
+    UNIFEX_TERM result = delete_record(&env, 10, 3, 999);
+
+    TEST_ASSERT_EQUAL(1, mock_state.pi_palmos_error_call_count);
+    TEST_ASSERT_EQUAL(RESULT_ERROR, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(PI_ERR_DLP_PALMOS, result_recorder.last_result.data.result);
+}
+
+void test_delete_record_transport_error_is_generic_error(void) {
+    UnifexEnv env;
+    /* A socket-level failure (e.g. the cradle unplugged) must not consult
+     * the Palm OS error slot at all — there is no device answer. */
+    mock_state.dlp_DeleteRecord_return = PI_ERR_SOCK_DISCONNECTED;
+
+    UNIFEX_TERM result = delete_record(&env, 10, 3, 999);
+
+    TEST_ASSERT_EQUAL(0, mock_state.pi_palmos_error_call_count);
+    TEST_ASSERT_EQUAL(RESULT_ERROR, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(PI_ERR_SOCK_DISCONNECTED, result_recorder.last_result.data.result);
+    TEST_ASSERT_NOT_NULL(result_recorder.last_result.data.message);
 }

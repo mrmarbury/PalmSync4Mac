@@ -76,6 +76,7 @@ struct appointment_t {
     char *note;
     char *location;
     int rec_id;
+    int category;
 };
 typedef struct appointment_t appointment;
 
@@ -96,6 +97,7 @@ UNIFEX_TERM read_user_info(UnifexEnv *env, int client_sd);
 UNIFEX_TERM write_user_info(UnifexEnv *env, int client_sd, pilot_user user_info);
 UNIFEX_TERM write_datebook_record(UnifexEnv *env, int client_sd, int db_handle, appointment record_data);
 UNIFEX_TERM write_calendar_record(UnifexEnv *env, int client_sd, int db_handle, appointment record_data);
+UNIFEX_TERM delete_record(UnifexEnv *env, int client_sd, int db_handle, int rec_id);
 
 UNIFEX_TERM pilot_connect_result_ok(UnifexEnv *env, int client_sd, int parent_sd);
 UNIFEX_TERM pilot_connect_result_error(UnifexEnv *env, int client_sd, int parent_sd, char const *message);
@@ -121,3 +123,6 @@ UNIFEX_TERM write_datebook_record_result_ok(UnifexEnv *env, int client_sd, int r
 UNIFEX_TERM write_datebook_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message);
 UNIFEX_TERM write_calendar_record_result_ok(UnifexEnv *env, int client_sd, int result, int rec_id);
 UNIFEX_TERM write_calendar_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message);
+UNIFEX_TERM delete_record_result_ok(UnifexEnv *env, int client_sd, int result);
+UNIFEX_TERM delete_record_result_not_found(UnifexEnv *env, int client_sd);
+UNIFEX_TERM delete_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message);

@@ -214,5 +214,19 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       assert appointment.exceptions_actual == []
       assert %TM{} = appointment.repeat_end
     end
+
+    test "category defaults to 0 (Unfiled) and is settable" do
+      # The category byte rides on the record write path (the dlp_WriteRecord
+      # catid argument). Until the sync worker matches Apple calendar names
+      # to Palm category slots, every converted appointment must default to
+      # category 0 ("Unfiled") so no record is ever written with a garbage
+      # attributes byte.
+      put_pick(:last)
+
+      appointment = build_event() |> build_appointment()
+
+      assert appointment.category == 0
+      assert %DatebookAppointment{category: 7}.category == 7
+    end
   end
 end

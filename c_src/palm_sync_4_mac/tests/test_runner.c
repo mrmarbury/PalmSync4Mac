@@ -66,6 +66,16 @@ extern void test_write_calendar_record_success(void);
 extern void test_write_calendar_record_pack_failure(void);
 extern void test_write_calendar_record_location_blank(void);
 extern void test_write_calendar_record_resources_freed(void);
+extern void test_write_datebook_record_forwards_category(void);
+extern void test_write_calendar_record_forwards_category(void);
+extern void test_write_datebook_record_category_zero_is_unfiled(void);
+extern void test_write_datebook_record_category_clamped_high(void);
+extern void test_write_datebook_record_category_clamped_negative(void);
+extern void test_write_calendar_record_category_clamped_high(void);
+extern void test_delete_record_success(void);
+extern void test_delete_record_not_found_maps_to_dedicated_label(void);
+extern void test_delete_record_palmos_other_error_is_generic_error(void);
+extern void test_delete_record_transport_error_is_generic_error(void);
 
 extern void test_pilot_connect_null_port_uses_default(void);
 extern void test_pilot_connect_stat_fails(void);
@@ -125,6 +135,16 @@ int main(void) {
     RUN_TEST(test_write_calendar_record_pack_failure);
     RUN_TEST(test_write_calendar_record_location_blank);
     RUN_TEST(test_write_calendar_record_resources_freed);
+    RUN_TEST(test_write_datebook_record_forwards_category);
+    RUN_TEST(test_write_calendar_record_forwards_category);
+    RUN_TEST(test_write_datebook_record_category_zero_is_unfiled);
+    RUN_TEST(test_write_datebook_record_category_clamped_high);
+    RUN_TEST(test_write_datebook_record_category_clamped_negative);
+    RUN_TEST(test_write_calendar_record_category_clamped_high);
+    RUN_TEST(test_delete_record_success);
+    RUN_TEST(test_delete_record_not_found_maps_to_dedicated_label);
+    RUN_TEST(test_delete_record_palmos_other_error_is_generic_error);
+    RUN_TEST(test_delete_record_transport_error_is_generic_error);
 
     current_group = 3;
     RUN_TEST(test_pilot_connect_null_port_uses_default);

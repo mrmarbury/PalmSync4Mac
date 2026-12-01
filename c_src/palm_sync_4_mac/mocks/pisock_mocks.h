@@ -31,11 +31,14 @@ typedef struct {
     int dlp_WriteRecord_return;
     int pack_Appointment_return;
     int pack_CalendarEvent_return;
+    int dlp_DeleteRecord_return;
+    int pi_palmos_error_return;
 
     struct SysInfo mock_sys_info;
     struct PilotUser mock_pilot_user;
     time_t mock_sys_date_time;
     recordid_t mock_new_rec_id;
+    int last_WriteRecord_catid;
 
     int pi_socket_call_count;
     int pi_bind_call_count;
@@ -58,6 +61,10 @@ typedef struct {
     int free_CalendarEvent_call_count;
     int pi_buffer_new_call_count;
     int pi_buffer_free_call_count;
+    int dlp_DeleteRecord_call_count;
+    int pi_palmos_error_call_count;
+    recordid_t last_DeleteRecord_recuid;
+    int last_DeleteRecord_all;
 } PilotLinkMockState;
 
 extern PilotLinkMockState mock_state;
