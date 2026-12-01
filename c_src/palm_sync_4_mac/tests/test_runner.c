@@ -13,6 +13,8 @@ extern void write_setUp(void);
 extern void write_tearDown(void);
 extern void connection_setUp(void);
 extern void connection_tearDown(void);
+extern void appinfo_setUp(void);
+extern void appinfo_tearDown(void);
 
 static int current_group;
 
@@ -22,6 +24,7 @@ void setUp(void) {
     case 1: read_setUp(); break;
     case 2: write_setUp(); break;
     case 3: connection_setUp(); break;
+    case 4: appinfo_setUp(); break;
     }
 }
 
@@ -31,6 +34,7 @@ void tearDown(void) {
     case 1: read_tearDown(); break;
     case 2: write_tearDown(); break;
     case 3: connection_tearDown(); break;
+    case 4: appinfo_tearDown(); break;
     }
 }
 
@@ -76,6 +80,21 @@ extern void test_delete_record_success(void);
 extern void test_delete_record_not_found_maps_to_dedicated_label(void);
 extern void test_delete_record_palmos_other_error_is_generic_error(void);
 extern void test_delete_record_transport_error_is_generic_error(void);
+
+extern void test_read_datebook_prefs_success(void);
+extern void test_read_datebook_prefs_missing_no_preference_stored(void);
+extern void test_read_datebook_prefs_missing_palmos_not_found(void);
+extern void test_read_datebook_prefs_version_mismatch_is_missing(void);
+extern void test_read_datebook_prefs_palmos_other_error_is_generic_error(void);
+extern void test_read_datebook_prefs_transport_error_is_generic_error(void);
+extern void test_read_app_info_success_full_category_list(void);
+extern void test_read_app_info_error(void);
+extern void test_read_app_info_block_too_short_is_error(void);
+extern void test_write_app_info_round_trip_preserves_tail(void);
+extern void test_write_app_info_requires_sixteen_slots(void);
+extern void test_write_app_info_truncates_long_names(void);
+extern void test_write_app_info_read_error(void);
+extern void test_write_app_info_write_error(void);
 
 extern void test_pilot_connect_null_port_uses_default(void);
 extern void test_pilot_connect_stat_fails(void);
@@ -147,8 +166,7 @@ int main(void) {
     RUN_TEST(test_delete_record_transport_error_is_generic_error);
 
     current_group = 3;
-    RUN_TEST(test_pilot_connect_null_port_uses_default);
-    RUN_TEST(test_pilot_connect_stat_fails);
+    RUN_TEST(test_pilot_connect_null_port_uses_default);    RUN_TEST(test_pilot_connect_stat_fails);
     RUN_TEST(test_pilot_connect_socket_fails);
     RUN_TEST(test_pilot_connect_bind_fails_enoent);
     RUN_TEST(test_pilot_connect_bind_fails_eacces);
@@ -166,6 +184,22 @@ int main(void) {
     RUN_TEST(test_close_db);
     RUN_TEST(test_end_of_sync_success);
     RUN_TEST(test_end_of_sync_error);
+
+    current_group = 4;
+    RUN_TEST(test_read_datebook_prefs_success);
+    RUN_TEST(test_read_datebook_prefs_missing_no_preference_stored);
+    RUN_TEST(test_read_datebook_prefs_missing_palmos_not_found);
+    RUN_TEST(test_read_datebook_prefs_version_mismatch_is_missing);
+    RUN_TEST(test_read_datebook_prefs_palmos_other_error_is_generic_error);
+    RUN_TEST(test_read_datebook_prefs_transport_error_is_generic_error);
+    RUN_TEST(test_read_app_info_success_full_category_list);
+    RUN_TEST(test_read_app_info_error);
+    RUN_TEST(test_read_app_info_block_too_short_is_error);
+    RUN_TEST(test_write_app_info_round_trip_preserves_tail);
+    RUN_TEST(test_write_app_info_requires_sixteen_slots);
+    RUN_TEST(test_write_app_info_truncates_long_names);
+    RUN_TEST(test_write_app_info_read_error);
+    RUN_TEST(test_write_app_info_write_error);
 
     return UNITY_END();
 }

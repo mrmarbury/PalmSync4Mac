@@ -11,6 +11,8 @@
 ResultRecorder result_recorder;
 struct sys_info_t *captured_sys_info = NULL;
 struct pilot_user_t *captured_pilot_user = NULL;
+category_slot captured_category_slots[MAX_CAPTURED_CATEGORY_SLOTS];
+int captured_category_slots_count = 0;
 
 void free_captured_data(void) {
     if (captured_sys_info) {
@@ -30,6 +32,13 @@ void free_captured_data(void) {
         free(captured_pilot_user);
         captured_pilot_user = NULL;
     }
+    for (int i = 0; i < captured_category_slots_count; i++) {
+        if (captured_category_slots[i].name) {
+            free(captured_category_slots[i].name);
+            captured_category_slots[i].name = NULL;
+        }
+    }
+    captured_category_slots_count = 0;
 }
 
 void reset_result_recorder(void) {
@@ -49,6 +58,9 @@ UNIFEX_TERM make_ok_term(int client_sd, int parent_sd, int result,
     term.data.result = result;
     term.data.db_handle = db_handle;
     term.data.rec_id = rec_id;
+    term.data.day_start_hour = 0;
+    term.data.day_end_hour = 0;
+    term.data.last_unique_id = 0;
     term.data.palm_date_time = palm_date_time;
     term.data.message = NULL;
     result_recorder.last_result = term;
@@ -65,6 +77,9 @@ UNIFEX_TERM make_error_term(int client_sd, int parent_sd, int result,
     term.data.result = result;
     term.data.db_handle = 0;
     term.data.rec_id = 0;
+    term.data.day_start_hour = 0;
+    term.data.day_end_hour = 0;
+    term.data.last_unique_id = 0;
     term.data.palm_date_time = 0;
     term.data.message = message ? strdup(message) : NULL;
     result_recorder.last_result = term;
@@ -86,6 +101,32 @@ UNIFEX_TERM make_not_found_term(int client_sd) {
     term.data.result = 0;
     term.data.db_handle = 0;
     term.data.rec_id = 0;
+    term.data.day_start_hour = 0;
+    term.data.day_end_hour = 0;
+    term.data.last_unique_id = 0;
+    term.data.palm_date_time = 0;
+    term.data.message = NULL;
+    result_recorder.last_result = term;
+    return term;
+}
+
+/*
+ * Stub of the Unifex result builder for the dedicated missing variant of
+ * read_datebook_prefs. A missing Date Book preference is NOT an error the
+ * way a corrupt read is — both end as :day_frame_unavailable on the Elixir
+ * side, but the test recorder keeps the two outcomes distinguishable.
+ */
+UNIFEX_TERM make_missing_term(int client_sd) {
+    UNIFEX_TERM term;
+    term.data.kind = RESULT_MISSING;
+    term.data.client_sd = client_sd;
+    term.data.parent_sd = -1;
+    term.data.result = 0;
+    term.data.db_handle = 0;
+    term.data.rec_id = 0;
+    term.data.day_start_hour = 0;
+    term.data.day_end_hour = 0;
+    term.data.last_unique_id = 0;
     term.data.palm_date_time = 0;
     term.data.message = NULL;
     result_recorder.last_result = term;
@@ -254,6 +295,69 @@ UNIFEX_TERM delete_record_result_not_found(UnifexEnv *env, int client_sd) {
 }
 
 UNIFEX_TERM delete_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message) {
+    (void)env;
+    return make_error_term(client_sd, -1, result, message);
+}
+
+/* read_datebook_prefs */
+UNIFEX_TERM read_datebook_prefs_result_ok(UnifexEnv *env, int client_sd, int day_start_hour, int day_end_hour) {
+    (void)env;
+    UNIFEX_TERM term;
+    term = make_ok_term(client_sd, -1, 0, 0, 0, 0);
+    term.data.day_start_hour = day_start_hour;
+    term.data.day_end_hour = day_end_hour;
+    result_recorder.last_result = term;
+    return term;
+}
+
+UNIFEX_TERM read_datebook_prefs_result_missing(UnifexEnv *env, int client_sd) {
+    (void)env;
+    return make_missing_term(client_sd);
+}
+
+UNIFEX_TERM read_datebook_prefs_result_error(UnifexEnv *env, int client_sd, int result, char const *message) {
+    (void)env;
+    return make_error_term(client_sd, -1, result, message);
+}
+
+/* read_app_info */
+UNIFEX_TERM read_app_info_result_ok(UnifexEnv *env, int client_sd, category_slot const *categories, unsigned int categories_length, int last_unique_id) {
+    (void)env;
+    UNIFEX_TERM term;
+
+    /*
+     * Deep-copy the incoming slot array before handing the term back, since
+     * the real NIF serializes the list at this moment while our stub only
+     * stores pointers. The generated NIF code frees the C array after the
+     * builder returns, so keeping raw pointers would leave the test reading
+     * freed memory.
+     */
+    captured_category_slots_count = 0;
+    for (unsigned int i = 0; i < categories_length && i < MAX_CAPTURED_CATEGORY_SLOTS; i++) {
+        captured_category_slots[i].name = categories[i].name ? strdup(categories[i].name) : NULL;
+        captured_category_slots[i].id = categories[i].id;
+        captured_category_slots[i].renamed = categories[i].renamed;
+        captured_category_slots_count++;
+    }
+
+    term = make_ok_term(client_sd, -1, 0, 0, 0, 0);
+    term.data.last_unique_id = last_unique_id;
+    result_recorder.last_result = term;
+    return term;
+}
+
+UNIFEX_TERM read_app_info_result_error(UnifexEnv *env, int client_sd, int result, char const *message) {
+    (void)env;
+    return make_error_term(client_sd, -1, result, message);
+}
+
+/* write_app_info */
+UNIFEX_TERM write_app_info_result_ok(UnifexEnv *env, int client_sd, int result) {
+    (void)env;
+    return make_ok_term(client_sd, -1, result, 0, 0, 0);
+}
+
+UNIFEX_TERM write_app_info_result_error(UnifexEnv *env, int client_sd, int result, char const *message) {
     (void)env;
     return make_error_term(client_sd, -1, result, message);
 }

@@ -80,6 +80,29 @@ struct appointment_t {
 };
 typedef struct appointment_t appointment;
 
+/*
+ * One Palm category slot, mirroring CategoryAppInfo (pi-appinfo.h): 16
+ * slots per database, 15 name bytes plus NUL, a unique ID per slot and a
+ * renamed flag. `name` holds raw device bytes (ISO-8859-1); it is NOT
+ * NUL-terminated inside the 16-byte device slot, but the copies crossing
+ * this boundary always are.
+ */
+struct category_slot_t {
+    char *name;
+    int id;
+    int renamed;
+};
+typedef struct category_slot_t category_slot;
+
+/*
+ * Captured output of read_app_info_result_ok (defined in unifex_stubs.c):
+ * a copy of the category slot array with strdup'd names, plus the count,
+ * so tests can inspect the full list the NIF handed to the result builder.
+ */
+#define MAX_CAPTURED_CATEGORY_SLOTS 16
+extern category_slot captured_category_slots[MAX_CAPTURED_CATEGORY_SLOTS];
+extern int captured_category_slots_count;
+
 bool is_blank(const char *str);
 struct tm timehtm_to_tm(timehtm t);
 struct tm *timehtm_list_to_tm_list(timehtm *src, unsigned int count);
@@ -98,6 +121,9 @@ UNIFEX_TERM write_user_info(UnifexEnv *env, int client_sd, pilot_user user_info)
 UNIFEX_TERM write_datebook_record(UnifexEnv *env, int client_sd, int db_handle, appointment record_data);
 UNIFEX_TERM write_calendar_record(UnifexEnv *env, int client_sd, int db_handle, appointment record_data);
 UNIFEX_TERM delete_record(UnifexEnv *env, int client_sd, int db_handle, int rec_id);
+UNIFEX_TERM read_datebook_prefs(UnifexEnv *env, int client_sd);
+UNIFEX_TERM read_app_info(UnifexEnv *env, int client_sd, int db_handle);
+UNIFEX_TERM write_app_info(UnifexEnv *env, int client_sd, int db_handle, category_slot *categories, unsigned int categories_length, int last_unique_id);
 
 UNIFEX_TERM pilot_connect_result_ok(UnifexEnv *env, int client_sd, int parent_sd);
 UNIFEX_TERM pilot_connect_result_error(UnifexEnv *env, int client_sd, int parent_sd, char const *message);
@@ -126,3 +152,10 @@ UNIFEX_TERM write_calendar_record_result_error(UnifexEnv *env, int client_sd, in
 UNIFEX_TERM delete_record_result_ok(UnifexEnv *env, int client_sd, int result);
 UNIFEX_TERM delete_record_result_not_found(UnifexEnv *env, int client_sd);
 UNIFEX_TERM delete_record_result_error(UnifexEnv *env, int client_sd, int result, char const *message);
+UNIFEX_TERM read_datebook_prefs_result_ok(UnifexEnv *env, int client_sd, int day_start_hour, int day_end_hour);
+UNIFEX_TERM read_datebook_prefs_result_missing(UnifexEnv *env, int client_sd);
+UNIFEX_TERM read_datebook_prefs_result_error(UnifexEnv *env, int client_sd, int result, char const *message);
+UNIFEX_TERM read_app_info_result_ok(UnifexEnv *env, int client_sd, category_slot const *categories, unsigned int categories_length, int last_unique_id);
+UNIFEX_TERM read_app_info_result_error(UnifexEnv *env, int client_sd, int result, char const *message);
+UNIFEX_TERM write_app_info_result_ok(UnifexEnv *env, int client_sd, int result);
+UNIFEX_TERM write_app_info_result_error(UnifexEnv *env, int client_sd, int result, char const *message);

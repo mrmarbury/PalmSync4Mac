@@ -17,7 +17,8 @@ typedef enum {
     RESULT_NONE = 0,
     RESULT_OK,
     RESULT_ERROR,
-    RESULT_NOT_FOUND
+    RESULT_NOT_FOUND,
+    RESULT_MISSING
 } ResultKind;
 
 typedef struct {
@@ -27,6 +28,9 @@ typedef struct {
     int result;
     int db_handle;
     int rec_id;
+    int day_start_hour;
+    int day_end_hour;
+    int last_unique_id;
     uint64_t palm_date_time;
     char *message;
 } ResultData;
