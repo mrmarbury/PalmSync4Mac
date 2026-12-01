@@ -13,9 +13,9 @@ How to read this file:
   docs/contracts/ek-alarms-to-palm/. The username and user_id laws live in
   docs/contracts/palm-identity-onboarding/laws.md. This file does not
   restate them.
-- Status: DRAFT. The engineer has not signed this file. No implementation
-  work may start before the signature (gate chain: DRAFT → RATIFY → BUILD →
-  VERIFY).
+- Status: RATIFIED (gate chain: DRAFT → RATIFY → BUILD → VERIFY). Signed by
+  the engineer, 2026-12-01. No law may change without the AMEND gate: a
+  separate commit that lands before the code it governs.
 
 ## Global laws
 
@@ -125,8 +125,16 @@ How to read this file:
 ### Encoding and byte limits
 
 - Every string written to the device must be encoded ISO-8859-1. The system
-  must not write UTF-8 bytes. (GAP — see gaps: the current fallback for
-  unconvertible strings writes the unconverted string.)
+  must not write UTF-8 bytes. When a string cannot be encoded in full — a
+  character has no ISO-8859-1 form — the system must not skip the event
+  and must not write UTF-8: it must write the string with "?" in place of
+  every character that does not convert, and the sync result must carry a
+  collectable warning with the :lossy_substitution flag, the event
+  headline, and the date (UI collection). (Engineer decision R5,
+  ratification session 2026-12-01: a mangled but visible event is worth
+  more than a missing one, and the flag makes the distortion findable.
+  The current fallback — writing the unconverted string — is a contract
+  violation and is removed by this contract.)
 - The system must cut the description at 255 bytes. (Verified: the Date
   Book application's record layer checks the description against
   maxDescLen = tableMaxTextItemSize = 255 bytes, excluding the terminating
@@ -261,9 +269,12 @@ read failed (global law above), every all-day push candidate stops with
 - Category names cut to 15 characters can collide. Colliding calendars share
   one category. 16 slots exist. When all slots are taken, new calendars go
   to "Unfiled" with a warning.
-- Encoding: a string that Codepagex cannot convert to ISO-8859-1 falls
-  back to the unconverted string today. The fallback writes UTF-8 bytes to
-  the device. (Flagged for the RATIFY review.)
+- Encoding: a string that Codepagex cannot convert to ISO-8859-1 syncs with
+  "?" in place of every character that does not convert, and the result
+  carries a collectable :lossy_substitution warning (engineer decision R5,
+  ratification session 2026-12-01). The current fallback — writing the
+  unconverted string — violates the encoding law and is removed by this
+  contract.
 - A series with so many exceptions that the record exceeds the device record
   size fails the write. The join row records the failure.
 
@@ -294,6 +305,16 @@ Engineer review session 2026-12-01. All review questions answered:
    site.
 4. **COUNT clamping** (R4): clamp kept — repeat end at the last device date
    with a warning payload for UI collection.
+5. **Unconvertible strings** (R5): lossy substitution. Characters without
+   an ISO-8859-1 form become "?" — the event still syncs. The sync result
+   carries a collectable warning with the :lossy_substitution flag plus
+   the event headline and date for UI collection. The current UTF-8
+   fallback is a contract violation and is removed. (Engineer decision,
+   ratification session 2026-12-01.)
 
-Status: DRAFT → reviewed. Implementation starts only after the engineer
-signs this file (RATIFY).
+Status: RATIFIED — signed by the engineer, 2026-12-01, in the session
+that opened BUILD ("use the laws.md to orchestrate a full ADP session",
+ultrawork + ADP). The signature covers every law in this file including
+R5, resolved in the same session. Implementation may start. Any law
+change from here goes through the AMEND gate: a separate commit that
+lands before the code it governs.
