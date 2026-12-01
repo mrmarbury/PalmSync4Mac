@@ -96,6 +96,19 @@ type(
   }
 )
 
+# One Palm category slot, mirroring the 16-slot CategoryAppInfo block that
+# heads every Palm database AppInfo (pilot-link pi-appinfo.h): 15 name bytes
+# plus null, a unique category ID per slot, and a renamed flag. Names are raw
+# device bytes (ISO-8859-1) — the NIF never re-encodes them; decoding and
+# encoding are Elixir's job.
+type(
+  category_slot :: %PalmSync4Mac.Comms.Pidlp.CategorySlot{
+    name: string,
+    id: int,
+    renamed: bool
+  }
+)
+
 spec(
   pilot_connect(port :: string, wait_timeout :: int) ::
     {:ok :: label, client_sd :: int, parent_sd :: int}
@@ -177,5 +190,40 @@ spec(
   delete_record(client_sd :: int, db_handle :: int, rec_id :: int) ::
     {:ok :: label, client_sd :: int, result :: int}
     | {:not_found :: label, client_sd :: int}
+    | {:error :: label, client_sd :: int, result :: int, message :: string}
+)
+
+# Reads the Date Book day frame (Day Start / Day End hours) from the device's
+# saved preferences. Both Elixir outcomes — :missing and :error — end as
+# :day_frame_unavailable for the caller, but they stay distinguishable here:
+# :missing means no usable preference is stored (absent, no-preference wire
+# answer, or an unexpected struct version); :error means the read itself
+# failed. There is deliberately NO factory-default fallback (engineer
+# decision R2: a clean skip beats approximate data).
+spec(
+  read_datebook_prefs(client_sd :: int) ::
+    {:ok :: label, client_sd :: int, day_start_hour :: int, day_end_hour :: int}
+    | {:missing :: label, client_sd :: int}
+    | {:error :: label, client_sd :: int, result :: int, message :: string}
+)
+
+# Reads the category block that heads a database's AppInfo (identical layout
+# for DatebookDB and CalendarDB-PDat). Returns all 16 slots — including the
+# empty ones, because the worker needs them to create categories — plus the
+# block's lastUniqueID. Names arrive as raw device bytes.
+spec(
+  read_app_info(client_sd :: int, db_handle :: int) ::
+    {:ok :: label, client_sd :: int, categories :: [category_slot], last_unique_id :: int}
+    | {:error :: label, client_sd :: int, result :: int, message :: string}
+)
+
+# Writes the category block back after a read-modify-write. The caller must
+# supply the full 16-slot list (a short list would wipe the missing device
+# categories, so the NIF refuses it) and the lastUniqueID read earlier. The
+# app-specific tail of the AppInfo (everything past the 278-byte category
+# head) is carried through byte-for-byte; the NIF never interprets it.
+spec(
+  write_app_info(client_sd :: int, db_handle :: int, categories :: [category_slot], last_unique_id :: int) ::
+    {:ok :: label, client_sd :: int, result :: int}
     | {:error :: label, client_sd :: int, result :: int, message :: string}
 )
