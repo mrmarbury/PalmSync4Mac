@@ -107,6 +107,12 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
       doc:
         "The record id of the palm record. If the record is new, this will be zero by default. After writing the appointment to the palm it has a rec_id which should be used when referring to that appointment later"
     )
+
+    field(:category, non_neg_integer(),
+      default: 0,
+      doc:
+        "Palm category id 0-15 that the record is written into (the low bits of the record attributes byte). 0 means \"Unfiled\". The sync sets it from the category that matches the name of the Apple calendar of the event"
+    )
   end
 
   @spec from_calendar_event(CalendarEvent.t(), non_neg_integer()) ::

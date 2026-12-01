@@ -226,7 +226,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       appointment = build_event() |> build_appointment()
 
       assert appointment.category == 0
-      assert %DatebookAppointment{category: 7}.category == 7
+
+      assert %DatebookAppointment{description: "any", category: 7}.category == 7
     end
   end
 end

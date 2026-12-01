@@ -72,6 +72,31 @@ struct tm *timehtm_list_to_tm_list(timehtm *src, unsigned int count) {
   return result;
 }
 
+/*
+ * A Palm record's attributes byte carries the category in its low four
+ * bits; the remaining bits are record flags (dirty, deleted, secret).
+ * A category value outside 0-15 would smear those flags and corrupt the
+ * record on the device, so any out-of-range value is clamped into the
+ * valid range with a stderr warning instead of being passed through.
+ */
+static int clamp_category(int category) {
+  if (category < 0) {
+    fprintf(stderr,
+            "palm_sync: appointment category %d is negative, clamping to 0 "
+            "(Unfiled)\n",
+            category);
+    return 0;
+  }
+  if (category > 15) {
+    fprintf(stderr,
+            "palm_sync: appointment category %d exceeds the 0-15 range of a "
+            "Palm record, clamping to 15\n",
+            category);
+    return 15;
+  }
+  return category;
+}
+
 
 /*pilot-connect*/
 UNIFEX_TERM pilot_connect(UnifexEnv *env, char *port, int wait_timeout) {
@@ -509,7 +534,9 @@ UNIFEX_TERM write_datebook_record(UnifexEnv *env, int client_sd, int dbhandle, a
     goto cleanup;
   }
 
-  int result = dlp_WriteRecord(client_sd, dbhandle, 0, rec_id, 0, buf->data, buf->used, &rec_id);
+  int result = dlp_WriteRecord(client_sd, dbhandle, 0, rec_id,
+                               clamp_category(appointment.category), buf->data,
+                               buf->used, &rec_id);
 
   if (result < 0) {
     res_term = write_datebook_record_result_error(env, client_sd, result,
@@ -596,7 +623,9 @@ UNIFEX_TERM write_calendar_record(UnifexEnv *env, int client_sd, int dbhandle, a
     goto cleanup;
   }
 
-  int result = dlp_WriteRecord(client_sd, dbhandle, 0, rec_id, 0, buf->data, buf->used, &rec_id);
+  int result = dlp_WriteRecord(client_sd, dbhandle, 0, rec_id,
+                               clamp_category(appointment.category), buf->data,
+                               buf->used, &rec_id);
 
   if (result < 0) {
     res_term = write_calendar_record_result_error(env, client_sd, result,
@@ -610,5 +639,39 @@ cleanup:
   free(exception_list);
   free_CalendarEvent(&cal_event);
   pi_buffer_free(buf);
+  return res_term;
+}
+
+/*
+ * Deletes one device record by its id. The `all` argument of
+ * dlp_DeleteRecord is hardcoded to 0: this NIF must never be able to wipe
+ * the whole database, because the sync only ever removes the single record
+ * a deleted Apple event points at.
+ *
+ * Error mapping follows the pilot-link convention (pi-error.h): a
+ * transport-level failure returns a negative code directly and must not
+ * consult the Palm OS error slot. A DLP transaction that the device
+ * answered with an error returns PI_ERR_DLP_PALMOS, and the actual device
+ * error comes from pi_palmos_error(). The deletion law treats the device's
+ * "record not found" answer as success (the join row is removed either
+ * way, and the next sync would have nothing left to delete), so that one
+ * device error is mapped onto the dedicated :not_found label instead of
+ * the generic error tuple. Every other failure keeps the error tuple so
+ * the join row survives and the next sync retries the delete.
+ */
+UNIFEX_TERM delete_record(UnifexEnv *env, int client_sd, int dbhandle,
+                          int rec_id) {
+  UNIFEX_TERM res_term;
+  int result = dlp_DeleteRecord(client_sd, dbhandle, 0, (recordid_t)rec_id);
+
+  if (result >= 0) {
+    res_term = delete_record_result_ok(env, client_sd, result);
+  } else if (result == PI_ERR_DLP_PALMOS &&
+             pi_palmos_error(client_sd) == dlpErrNotFound) {
+    res_term = delete_record_result_not_found(env, client_sd);
+  } else {
+    res_term = delete_record_result_error(env, client_sd, result,
+                                          "dlp_DeleteRecord failed");
+  }
   return res_term;
 }

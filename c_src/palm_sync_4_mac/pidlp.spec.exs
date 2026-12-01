@@ -88,7 +88,11 @@ type(
     description: string,
     note: string,
     location: string,
-    rec_id: int
+    rec_id: int,
+    # Palm category id 0-15 (0 = "Unfiled"); forwarded as the dlp_WriteRecord
+    # catid argument so each record lands in the category that matches the
+    # name of the Apple calendar of its event
+    category: int
   }
 )
 
@@ -162,5 +166,16 @@ spec(
 spec(
   write_calendar_record(client_sd :: int, db_handle :: int, record_data :: appointment) ::
     {:ok :: label, client_sd :: int, result :: int, rec_id :: int}
+    | {:error :: label, client_sd :: int, result :: int, message :: string}
+)
+
+# Deletes one record by its device-assigned id (all=0: never the whole database).
+# The device answering "record not found" (PI_ERR_DLP_PALMOS + dlpErrNotFound)
+# is a success-shaped outcome for the sync — the join row must still be
+# removed — so it gets its own :not_found label instead of the error tuple.
+spec(
+  delete_record(client_sd :: int, db_handle :: int, rec_id :: int) ::
+    {:ok :: label, client_sd :: int, result :: int}
+    | {:not_found :: label, client_sd :: int}
     | {:error :: label, client_sd :: int, result :: int, message :: string}
 )
