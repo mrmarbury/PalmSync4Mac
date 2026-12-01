@@ -106,14 +106,7 @@ Rocco (Hermes Agent on Discord) is the project memory and vault interface. The v
 
 **Rocco is internal-only:** never mention Rocco, writebacks, standing gates, the vault, or the Hermes workflow in public artifacts (PR descriptions, GitHub issues, comments). Those references belong in local contract files, `.trail/learnings/`, and Discord threads only.
 
-**Before BOUND stage (every ADP cycle):**
-- Ask Rocco via Discord: `[palm_sync_4_mac] context for <feature>`
-- Rocco delivers: ADP Transition status, relevant Decisions, LEARNINGS.md, wiki patterns
-
-**Before SPECIFY stage:**
-- Ask Rocco via Discord: `[palm_sync_4_mac] learnings and pitfalls for <module>`
-- Rocco delivers: project-specific pitfalls, patterns, and common mistakes from LEARNINGS.md
-- These feed the "Common pitfalls" section of contract sheets
+**No standing pre-stage asks (user decision 2026-12-01):** do NOT ask Rocco for context before BOUND, SPECIFY, or BUILD. The writeback after merge is the ONLY standing Rocco touchpoint of a cycle. Ask Rocco for context only when the user explicitly orders it. Vault knowledge reaches the cycle through the repo's own artifacts (docs/contracts/, docs/learnings.md, AGENTS.md) and through failures surfaced during BUILD/VERIFY.
 
 **After VERIFY/INTEGRATE (cycle complete):**
 - **Writeback trigger: merge.** Send the writeback to Rocco as soon as the PR/branch has been finally merged to main — no further signoff required (user decision 2026-11-06: the explicit "send it" confirmation is permanently waived). Still never preemptive: awaiting user review or an unmerged PR is not a trigger.
