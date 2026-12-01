@@ -14,6 +14,10 @@ Full ADP (Agentic Development Protocol) — the original 6-stage pipeline. AI is
 - NEVER skip the stop-and-escalate rule when encountering a contract gap
 - NEVER guess — flag gaps, propose options, wait for engineer decision
 - NEVER touch files outside the task scope (scope guardrails)
+- NEVER assume iOS APIs or semantics — macOS is the ONLY target platform and
+  always will be (engineer directive, 2026-12-01). Verify every Apple-side
+  fact against the macOS SDK headers (EventKit etc.), never against iOS
+  documentation or memory
 - ALWAYS run `mix format && mix credo --strict && mix compile && mix test` before reporting done
 - ALWAYS write comments as standalone human-readable prose that a developer understands 1 year later with ALL data needed (why, constraints, context) — NEVER mechanical trace tags like `# Contract: <module> — <clause>`; traceability lives in docs/contracts/, not in code comments
 - ALWAYS use `{:ok, result}` / `{:error, reason}` tuples (never raise on expected errors)
