@@ -103,6 +103,8 @@ These skills MUST be loaded for ANY task in this repo. They encode domain-specif
 
 Rocco (Hermes Agent on Discord) is the project memory and vault interface. The vault lives on openclaw (FreeBSD) at `/home/hermes/vault/`. Rocco is the sole interface — do NOT try to read vault files locally.
 
+**Rocco is internal-only:** never mention Rocco, writebacks, standing gates, the vault, or the Hermes workflow in public artifacts (PR descriptions, GitHub issues, comments). Those references belong in local contract files, `.trail/learnings/`, and Discord threads only.
+
 **Before BOUND stage (every ADP cycle):**
 - Ask Rocco via Discord: `[palm_sync_4_mac] context for <feature>`
 - Rocco delivers: ADP Transition status, relevant Decisions, LEARNINGS.md, wiki patterns
