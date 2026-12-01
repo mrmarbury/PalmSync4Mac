@@ -27,6 +27,13 @@ How to read this file:
   device cannot hold without distortion. When a law below stops a write, the
   system must say so with a named error. The system must not write partial
   or approximate data as if it were the original event.
+- Every named error atom and every warning flag the sync can return must be
+  documented in the user-facing error catalog
+  (docs/datebook-sync-errors.md): the atom, the reason it appears, and how
+  the user can fix their macOS appointment. The catalog entry lands with the
+  task that introduces the atom. (Engineer direction, 2026-12-01. Enforced:
+  the catalog file, extended by every task that adds an atom. Failure
+  shape: an error the UI can show but the user cannot understand or fix.)
 
 ### Time frame
 
@@ -221,7 +228,9 @@ read failed (global law above), every all-day push candidate stops with
    2. If the rule is not representable — the rule uses an hourly or minutely
       frequency, or BYSETPOS, or more than one BYDAY ordinal ("2nd and 4th
       Tuesday"), or more than one BYMONTHDAY value, or a yearly rule with
-      month and weekday combinations, or an interval above 255 — OR the
+      month and weekday combinations, or an interval above 255, or more
+      than one recurrence rule (macOS EventKit exposes the rules as a
+      list; a second rule has no representation on the device) — OR the
       event spans more than one day and carries a recurrence rule (the
       device cannot repeat a multi-day span):
 
