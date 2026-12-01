@@ -18,6 +18,7 @@ Full ADP (Agentic Development Protocol) — the original 6-stage pipeline. AI is
 - ALWAYS write comments as standalone human-readable prose that a developer understands 1 year later with ALL data needed (why, constraints, context) — NEVER mechanical trace tags like `# Contract: <module> — <clause>`; traceability lives in docs/contracts/, not in code comments
 - ALWAYS use `{:ok, result}` / `{:error, reason}` tuples (never raise on expected errors)
 - ALWAYS clean up resources: sockets, DB handles, pi_buffer, malloc'd strings
+- ALWAYS reference the GitHub issue number in every commit message (e.g. a `Refs: #NN` trailer, or the number in subject/body) so the commit shows up on the issue timeline
 
 ## ADP Stage Awareness
 
