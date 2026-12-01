@@ -494,7 +494,10 @@ final class CalendarEventsTests: XCTestCase {
     //
     // The per-event JSON object must carry, next to the existing keys, exactly:
     //   is_all_day (bool), recurrence_rule (null or canonical object),
-    //   exception_dates ([YYYY-MM-DD]), calendar_timezone (IANA id or "").
+    //   multi_recurrence_rule (bool), exception_dates ([YYYY-MM-DD]).
+    // calendar_timezone was REMOVED by engineer decision (2026-12-01, run 02):
+    // macOS EventKit has no calendar-timezone surface, so the field could
+    // never carry a value on the only target platform.
     // These tests assert the payload end-to-end through getCalendarEvents.
 
     /// Runs getCalendarEvents over a single fixture event and returns the
@@ -565,12 +568,54 @@ final class CalendarEventsTests: XCTestCase {
                       "expected empty array, got: \(exceptions.map { "\($0)" } ?? "nil")")
     }
 
-    func testPayloadCalendarTimezoneEmptyOnMacOS() async {
-        // macOS EventKit exposes no per-calendar timezone (EKCalendar.timeZone is
-        // iOS-only, verified against the SDK headers). The payload contract's
-        // own nil clause ("" when absent) therefore applies for every event.
+    func testPayloadCalendarTimezoneKeyRemoved() async {
+        // Engineer decision 2026-12-01 (run-02): the calendar_timezone key is
+        // gone from the payload entirely. macOS EventKit has no per-calendar
+        // timezone API (verified against the SDK headers in run 01), so the
+        // field could never carry a value on the only target platform. The
+        // sync computes all date logic in the Mac system timezone instead.
         let payload = await payloadForFirstEvent(makeTimedEvent())
-        XCTAssertEqual(payload?["calendar_timezone"] as? String, "")
+        XCTAssertTrue(payload != nil, "payload missing entirely")
+        XCTAssertTrue(payload?.keys.contains("calendar_timezone") == false,
+                      "calendar_timezone must not appear in the payload, got keys: \(payload?.keys.joined(separator: ", ") ?? "")")
+    }
+
+    func testPayloadMultiRecurrenceRuleMarkerTrueForTwoRules() async {
+        let event = makeTimedEvent()
+        // An exotic multi-RRULE event (only importable from foreign ICS
+        // files — Apple's UI writes one rule): the marker must be true so the
+        // Elixir RecurrenceMapper classifies the event
+        // :unsupported_recurrence_rule (amended law, branch 1.2), and the
+        // first rule must still serialize as recurrence_rule so the
+        // event's real cadence travels with the payload.
+        let first = EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
+                                     end: EKRecurrenceEnd(occurrenceCount: 5))
+        let second = EKRecurrenceRule(recurrenceWith: .weekly, interval: 1,
+                                      daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .monday, weekNumber: 0)],
+                                      daysOfTheMonth: nil, monthsOfTheYear: nil,
+                                      weeksOfTheYear: nil, daysOfTheYear: nil,
+                                      setPositions: nil, end: nil)
+        event.recurrenceRules = [first, second]
+
+        let payload = await payloadForFirstEvent(event)
+        XCTAssertEqual(payload?["multi_recurrence_rule"] as? Bool, true)
+        let rule = payload?["recurrence_rule"] as? [String: Any]
+        XCTAssertNotNil(rule, "first rule must still serialize, got: \(payload?["recurrence_rule"] ?? "nil")")
+        XCTAssertEqual(rule?["frequency"] as? String, "daily")
+        XCTAssertEqual(rule?["count"] as? Int, 5)
+    }
+
+    func testPayloadMultiRecurrenceRuleMarkerFalseForSingleRule() async {
+        let event = makeTimedEvent()
+        event.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .weekly, interval: 1,
+                                                 end: EKRecurrenceEnd(occurrenceCount: 3))]
+        let payload = await payloadForFirstEvent(event)
+        XCTAssertEqual(payload?["multi_recurrence_rule"] as? Bool, false)
+    }
+
+    func testPayloadMultiRecurrenceRuleMarkerFalseForNoRule() async {
+        let payload = await payloadForFirstEvent(makeTimedEvent())
+        XCTAssertEqual(payload?["multi_recurrence_rule"] as? Bool, false)
     }
 
     func testPayloadWeeklyRuleCanonicalObject() async {
@@ -677,20 +722,35 @@ final class CalendarEventsTests: XCTestCase {
         XCTAssertEqual(dayOfWeekCode(.sunday), "SU")
     }
 
-    func testCalendarTimeZoneIdentifierAlwaysEmptyOnMacOS() {
-        // EKCalendar.timeZone does not exist on macOS EventKit; the payload
-        // contract's ""-when-nil clause applies to every calendar.
-        let calendar = EKCalendar(for: .event, eventStore: mockStore)
-        XCTAssertEqual(calendarTimeZoneIdentifier(for: calendar), "")
-        XCTAssertEqual(calendarTimeZoneIdentifier(for: nil), "")
-    }
-
     func testExceptionDatesPayloadAlwaysEmpty() {
         // Verified finding: no public EXDATE surface on macOS EventKit.
         // The payload ships [] (contract-safe) until an AMEND defines
         // exception-date extraction; see the function's doc comment.
         let event = makeTimedEvent()
         XCTAssertEqual(exceptionDatesPayload(for: event), [])
+    }
+
+    func testMultiRecurrenceRuleMarkerFunction() {
+        // No rule at all (nil list) and one rule both count as "single";
+        // only a list holding more than one rule marks the event.
+        let noRules = makeTimedEvent()
+        XCTAssertFalse(multiRecurrenceRule(for: noRules))
+
+        let emptyRules = makeTimedEvent()
+        emptyRules.recurrenceRules = []
+        XCTAssertFalse(multiRecurrenceRule(for: emptyRules))
+
+        let singleRule = makeTimedEvent()
+        singleRule.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
+                                                       end: EKRecurrenceEnd(occurrenceCount: 2))]
+        XCTAssertFalse(multiRecurrenceRule(for: singleRule))
+
+        let twoRules = makeTimedEvent()
+        twoRules.recurrenceRules = [
+            EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil),
+            EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil),
+        ]
+        XCTAssertTrue(multiRecurrenceRule(for: twoRules))
     }
 
     func testDateStringFormatsInGivenTimeZone() {
