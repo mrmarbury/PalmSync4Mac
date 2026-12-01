@@ -18,6 +18,7 @@ Full ADP (Agentic Development Protocol) — the original 6-stage pipeline. AI is
 - ALWAYS write comments as standalone human-readable prose that a developer understands 1 year later with ALL data needed (why, constraints, context) — NEVER mechanical trace tags like `# Contract: <module> — <clause>`; traceability lives in docs/contracts/, not in code comments
 - ALWAYS use `{:ok, result}` / `{:error, reason}` tuples (never raise on expected errors)
 - ALWAYS clean up resources: sockets, DB handles, pi_buffer, malloc'd strings
+- ALWAYS reference the GitHub issue number in every commit message (e.g. a `Refs: #NN` trailer, or the number in subject/body) so the commit shows up on the issue timeline
 
 ## ADP Stage Awareness
 
@@ -102,6 +103,8 @@ These skills MUST be loaded for ANY task in this repo. They encode domain-specif
 ## Rocco Integration
 
 Rocco (Hermes Agent on Discord) is the project memory and vault interface. The vault lives on openclaw (FreeBSD) at `/home/hermes/vault/`. Rocco is the sole interface — do NOT try to read vault files locally.
+
+**Rocco is internal-only:** never mention Rocco, writebacks, standing gates, the vault, or the Hermes workflow in public artifacts (PR descriptions, GitHub issues, comments). Those references belong in local contract files, `.trail/learnings/`, and Discord threads only.
 
 **Before BOUND stage (every ADP cycle):**
 - Ask Rocco via Discord: `[palm_sync_4_mac] context for <feature>`

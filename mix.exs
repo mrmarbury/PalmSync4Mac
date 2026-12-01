@@ -29,7 +29,7 @@ defmodule PalmSync4Mac.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:ash, "~> 3.0"},
+      {:ash, "~> 3.37"},
       {:ash_sqlite, "~> 0.2.0"},
       {:jason, "~> 1.4"},
       {:unifex, "~> 1.2"},
