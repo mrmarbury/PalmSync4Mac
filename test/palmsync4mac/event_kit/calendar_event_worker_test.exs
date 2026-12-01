@@ -66,6 +66,52 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
     }
   end
 
+  # The canonical single-rule object exactly as the Swift port serializes
+  # it (fixed literal string keys, null for absent parts). See
+  # calendar_event_recurrence_test.exs for the storage-side twin.
+  @canonical_rule %{
+    "frequency" => "weekly",
+    "interval" => 2,
+    "days_of_the_week" => [%{"week" => 0, "day" => "MO"}, %{"week" => 0, "day" => "FR"}],
+    "days_of_the_month" => [],
+    "days_of_the_year" => [],
+    "weeks_of_the_year" => [],
+    "months" => [],
+    "set_positions" => [],
+    "count" => nil,
+    "until" => nil
+  }
+
+  # Full classification payload as the current Swift port binary sends it —
+  # including the "calendar_timezone" key the port still emits but no
+  # resource attribute exists for (engineer decision: macOS EventKit has no
+  # calendar-timezone API, so the field was removed from the contract). The
+  # worker must let that key pass through harmlessly; ingestion still
+  # succeeds. Every key can be overridden for the per-test scenarios.
+  defp classification_event_fixture(apple_event_id, overrides \\ %{}) do
+    now = DateTime.utc_now()
+
+    Map.merge(
+      %{
+        "apple_event_id" => apple_event_id,
+        "title" => "Classification Worker Test",
+        "source" => "apple",
+        "last_modified" => DateTime.to_iso8601(now),
+        "start_date" => DateTime.to_iso8601(now),
+        "end_date" => DateTime.to_iso8601(DateTime.add(now, 3600, :second)),
+        "calendar_name" => "Calendar",
+        "deleted" => false,
+        "alarms_seconds" => [],
+        "is_all_day" => true,
+        "recurrence_rule" => @canonical_rule,
+        "exception_dates" => ["2026-12-25", "2027-01-01"],
+        "multi_recurrence_rule" => false,
+        "calendar_timezone" => "America/New_York"
+      },
+      overrides
+    )
+  end
+
   defp unique_apple_id(prefix), do: "worker-test-#{prefix}-#{System.unique_integer()}"
 
   defp sync_once(pid, events) do
@@ -254,6 +300,202 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
       row = fetch_event(apple_id)
       refute is_nil(row)
       assert row.alarms_seconds == [-600]
+      assert Process.alive?(pid)
+    end
+  end
+
+  describe "sync_calendar/2 classification payload ingestion" do
+    # The full current port payload, "calendar_timezone" key included. The
+    # four classification keys must land in the stored attributes AND in
+    # the new_* upsert mirror arguments — the stale re-sync below proves
+    # the mirrors carry the same cleaned values the attributes got.
+    test "stores all four classification fields and ignores calendar_timezone", %{pid: pid} do
+      apple_id = unique_apple_id("full-payload")
+
+      sync_once(pid, [classification_event_fixture(apple_id)])
+
+      row = fetch_event(apple_id)
+      refute is_nil(row)
+      assert row.is_all_day == true
+      assert row.recurrence_rule == @canonical_rule
+      assert row.exception_dates == [~D[2026-12-25], ~D[2027-01-01]]
+      assert row.multi_recurrence_rule == false
+    end
+
+    test "an identical re-sync goes stale (cleaned values reached the mirror args)", %{pid: pid} do
+      apple_id = unique_apple_id("rec-stale")
+      fixed = DateTime.to_iso8601(~U[2026-12-01 12:00:00Z])
+      event = classification_event_fixture(apple_id, %{"last_modified" => fixed})
+
+      sync_once(pid, [event])
+      refute is_nil(fetch_event(apple_id))
+
+      log =
+        capture_log(fn -> sync_once(pid, [event]) end)
+
+      assert log =~ "Failed to create or update calendar event"
+      assert Process.alive?(pid)
+    end
+
+    test "a changed recurrence rule re-syncs without a last_modified bump", %{pid: pid} do
+      apple_id = unique_apple_id("rec-change")
+      fixed = DateTime.to_iso8601(~U[2026-12-01 12:00:00Z])
+
+      sync_once(pid, [classification_event_fixture(apple_id, %{"last_modified" => fixed})])
+      first = fetch_event(apple_id)
+      refute is_nil(first)
+
+      changed_rule = Map.merge(@canonical_rule, %{"frequency" => "daily", "interval" => 1})
+
+      sync_once(
+        pid,
+        [
+          classification_event_fixture(apple_id, %{
+            "last_modified" => fixed,
+            "recurrence_rule" => changed_rule
+          })
+        ]
+      )
+
+      updated = fetch_event(apple_id)
+      assert updated.recurrence_rule == changed_rule
+      assert updated.version > first.version
+    end
+  end
+
+  describe "sync_calendar/2 classification cleaning (drifted or stale port payloads)" do
+    # The Swift port normally sends a boolean, a rule object or null, a
+    # list of YYYY-MM-DD strings, and a boolean. Protocol drift or a stale
+    # port binary could deliver anything else: each malformed shape must
+    # degrade to its safe default with a debug note and never crash the
+    # worker — a crash would abort the sync of every remaining calendar
+    # and repeat on the next autosync tick.
+    test "a non-boolean is_all_day stores false with a debug note", %{pid: pid} do
+      apple_id = unique_apple_id("bad-allday")
+
+      log =
+        capture_log([level: :debug], fn ->
+          sync_once(pid, [classification_event_fixture(apple_id, %{"is_all_day" => "yes"})])
+        end)
+
+      row = fetch_event(apple_id)
+      refute is_nil(row)
+      assert row.is_all_day == false
+      assert log =~ "is_all_day"
+      assert log =~ ~s(got "yes")
+    end
+
+    test "a non-map recurrence_rule stores nil with a debug note", %{pid: pid} do
+      apple_id = unique_apple_id("bad-rule")
+
+      log =
+        capture_log([level: :debug], fn ->
+          sync_once(
+            pid,
+            [classification_event_fixture(apple_id, %{"recurrence_rule" => "FREQ=WEEKLY;BYDAY=MO"})]
+          )
+        end)
+
+      row = fetch_event(apple_id)
+      refute is_nil(row)
+      assert row.recurrence_rule == nil
+      assert log =~ "recurrence_rule"
+      assert log =~ ~s(got "FREQ=WEEKLY;BYDAY=MO")
+    end
+
+    test "a non-list exception_dates stores [] with a debug note", %{pid: pid} do
+      apple_id = unique_apple_id("bad-exceptions")
+
+      log =
+        capture_log([level: :debug], fn ->
+          sync_once(pid, [classification_event_fixture(apple_id, %{"exception_dates" => "2026-12-25"})])
+        end)
+
+      row = fetch_event(apple_id)
+      refute is_nil(row)
+      assert row.exception_dates == []
+      assert log =~ "exception_dates"
+      assert log =~ ~s(got "2026-12-25")
+    end
+
+    test "a non-boolean multi_recurrence_rule stores false with a debug note", %{pid: pid} do
+      apple_id = unique_apple_id("bad-multi")
+
+      log =
+        capture_log([level: :debug], fn ->
+          sync_once(pid, [classification_event_fixture(apple_id, %{"multi_recurrence_rule" => "true"})])
+        end)
+
+      row = fetch_event(apple_id)
+      refute is_nil(row)
+      assert row.multi_recurrence_rule == false
+      assert log =~ "multi_recurrence_rule"
+      assert log =~ ~s(got "true")
+    end
+
+    # One malformed event must not stop the loop: the good event behind it
+    # still syncs in the same pass, and the worker process survives.
+    test "malformed shapes degrade and the loop continues past them", %{pid: pid} do
+      bad_allday = unique_apple_id("batch-allday")
+      bad_rule = unique_apple_id("batch-rule")
+      good = unique_apple_id("batch-good")
+
+      sync_once(pid, [
+        classification_event_fixture(bad_allday, %{"is_all_day" => 1}),
+        classification_event_fixture(bad_rule, %{"recurrence_rule" => [:not, :a, :map]}),
+        classification_event_fixture(good)
+      ])
+
+      assert fetch_event(bad_allday).is_all_day == false
+      assert fetch_event(bad_rule).recurrence_rule == nil
+      assert fetch_event(good).is_all_day == true
+      assert Process.alive?(pid)
+    end
+
+    # A port binary older than the classification payload has none of the
+    # four keys: nil already means the safe default for every one of them,
+    # so the event stores the defaults with no debug noise at all.
+    test "missing classification keys store defaults silently (old port binary)", %{pid: pid} do
+      apple_id = unique_apple_id("legacy")
+      legacy = event_fixture(apple_id, []) |> Map.drop(["alarms_seconds"])
+
+      log =
+        capture_log([level: :debug], fn -> sync_once(pid, [legacy]) end)
+
+      row = fetch_event(apple_id)
+      refute is_nil(row)
+      assert row.is_all_day == false
+      assert row.recurrence_rule == nil
+      assert row.exception_dates == []
+      assert row.multi_recurrence_rule == false
+
+      refute log =~ "is_all_day"
+      refute log =~ "recurrence_rule"
+      refute log =~ "exception_dates"
+      refute log =~ "multi_recurrence_rule"
+    end
+
+    # A list of dates with one unparseable string is not a SHAPE problem the
+    # cleaner can fix — it is a cast failure at the attribute. The existing
+    # rescue branch handles it: the worker survives, the event is skipped
+    # this round (no row), and the next sync retries it.
+    test "an unparseable date string inside exception_dates is rescued without a crash", %{
+      pid: pid
+    } do
+      apple_id = unique_apple_id("bad-date")
+      good = unique_apple_id("after-bad-date")
+
+      log =
+        capture_log(fn ->
+          sync_once(pid, [
+            classification_event_fixture(apple_id, %{"exception_dates" => ["2026-13-45"]}),
+            classification_event_fixture(good)
+          ])
+        end)
+
+      assert is_nil(fetch_event(apple_id))
+      refute is_nil(fetch_event(good))
+      assert log =~ "Failed to create or update calendar event"
       assert Process.alive?(pid)
     end
   end
