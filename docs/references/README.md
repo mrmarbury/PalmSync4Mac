@@ -13,6 +13,10 @@ them.
 | `palm-sdk/Datebook.c` | PumpkinOS `src/DateBook/Datebook.c` — Date Book app source (pref load/save: creator + pref ID `'DB'`) | same as above |
 | `palm-sdk/DateBook2-Datebook.h` | PumpkinOS `src/DateBook2/Datebook.h` | same as above |
 | `palm-sdk/DateBook2-Datebook.c` | PumpkinOS `src/DateBook2/Datebook.c` — confirms the identical pref path (sysFileCDatebook, pref ID 0x00) in the Calendar-era app | same as above |
+| `palm-sdk/DateDB.h` | PumpkinOS `src/DateBook/DateDB.h` — Date Book record layer header | same as above |
+| `palm-sdk/DateDB.c` | PumpkinOS `src/DateBook/DateDB.c` — Date Book record layer: pack/unpack with fatal integrity checks (`maxDescLen`, `maxNoteLen`), `ApptAddException` (single-occurrence delete = exception list + in-place re-write) | same as above |
+| `palm-sdk/Table.h` | PumpkinOS `src/PalmOS/Core/UI/Table.h` — `tableMaxTextItemSize = 255` (the Date Book Day View is a UI table; this is `maxDescLen`) | same as above |
+| `palm-sdk/UIResources.h` | PumpkinOS `src/PalmOS/Core/UI/UIResources.h` — `noteViewMaxLength = 4096` (this is `maxNoteLen`) | same as above |
 | `pilot-link/pi-datebook.h` | [pilot-link](https://github.com/desrod/pilot-link) `include/pi-datebook.h` — DateBook DB struct + repeat/alarm enums | pilot-link (LGPL) |
 | `pilot-link/pi-datebook.c` | pilot-link `libpisock/datebook.c` — pack/unpack wire format (byte sizes) | same as above |
 | `pilot-link/pi-appinfo.h` | pilot-link `include/pi-appinfo.h` — CategoryAppInfo layout (16 slots, 15 chars + null, unique IDs) | same as above |
@@ -44,7 +48,16 @@ them.
   day; representable range 1904–2031 (`pi-datebook.c` pack/unpack; used by
   begin, repeat end and exceptions)
 - Description and note: variable-length strings in the record format —
-  pilot-link packs them as given, no length cap anywhere in the chain
-  (`pi-datebook.c`; only the device record size bounds a record)
+  pilot-link packs them with no cap. But the Date Book application's
+  record layer enforces device-side limits with fatal integrity checks
+  (`ErrFatalDisplayIf` in `DateDB.c` ApptPack): description
+  `maxDescLen = tableMaxTextItemSize = 255` bytes (`Table.h:29`), note
+  `maxNoteLen = noteViewMaxLength = 4096` bytes (`UIResources.h:232`).
+  A longer string crashes the device application when it opens the day
+  that holds the record — the cap is the application's, not the format's.
+- Single-occurrence delete on the device: the Date Book app itself calls
+  `ApptAddException` (DateDB.c:856) — appends the date to the record's
+  exception list and re-writes the record in place. There is no simpler
+  platform primitive; the sync law mirrors the device's own semantics.
 
 Do not edit these files. Refresh by re-fetching from the sources above.

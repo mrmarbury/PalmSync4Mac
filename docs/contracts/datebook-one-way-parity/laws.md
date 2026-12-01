@@ -32,16 +32,25 @@ How to read this file:
 
 - The system writes every event time in the Mac's local timezone. The device
   must run the same timezone as the Mac. When the device timezone differs,
-  the device shows wrong wall-clock times. (GAP — see gaps: the device
-  timezone is not readable over the current NIF surface.)
+  the device shows wrong wall-clock times. The engineer accepts this gap:
+  wrong dates are shown until the timezone is set on the device. The system
+  does not detect or correct the difference. (GAP — see gaps: the device
+  timezone is not readable over the current NIF surface. Engineer direction,
+  review session 2026-12-01: accept, no code change.)
 
 ### Sync window
 
 - By default, the system must not push an event whose end date is in the
   past. When the sync runs with sync_expired set to true, the system pushes
-  all events regardless of date. An event outside the window is not an
-  error. An event outside the window gets no join row.
-  (Enforced: AppointmentWorker list_unsynced_for_device + sync config.
+  all events regardless of date. The documentation of sync_expired must
+  state that it is a dangerous flag, for testing and for edge cases only:
+  a full push can fill the memory of the device, because the window exists
+  to keep the number of device records small. (Engineer direction, review
+  session 2026-12-01. Enforced: the sync configuration documentation and
+  the future UI copy. Failure shape: an operator runs a full push on a
+  full device without a warning.) An event outside the window is not an
+  error. An event outside the window gets no join row. (Enforced:
+  AppointmentWorker list_unsynced_for_device + sync config.
   Failure shape: none — exclusion is normal behavior.)
 
 ### Deletion
@@ -118,15 +127,20 @@ How to read this file:
 - Every string written to the device must be encoded ISO-8859-1. The system
   must not write UTF-8 bytes. (GAP — see gaps: the current fallback for
   unconvertible strings writes the unconverted string.)
-- The system must write the description in full. The interface library and
-  the record format set no limit on the description length. (Verified from
-  the pilot-link pack and unpack code in docs/references/: the description
-  is a variable-length string, packed as given — no cut, no cap.) The
-  device record size bounds the description: a record that does not fit
-  fails the write, and the join row records the failure, as with the
-  exception list. (Engineer decision R1, revised 2026-12-01 after
-  verification. An earlier draft capped at 255 bytes on a false premise:
-  no Palm format limit exists.)
+- The system must cut the description at 255 bytes. (Verified: the Date
+  Book application's record layer checks the description against
+  maxDescLen = tableMaxTextItemSize = 255 bytes, excluding the terminating
+  null, and treats a longer string as a fatal database integrity error —
+  the application crashes when it opens the day that holds such a record.
+  Sources: DateDB.c ApptPack ErrFatalDisplayIf; Palm OS SDK Table.h. The
+  wire format and pilot-link impose no limit — the device application
+  does, with a crash.) When the system cuts a description, the system must
+  log a warning. (Engineer decision R1, re-revised 2026-12-01: the
+  intermediate "no cap" revision was withdrawn when research for the
+  engineer review found the device application's fatal check.)
+- The note must stay under 4096 bytes. (Same fatal check, DateDB.c
+  ApptPack: maxNoteLen = noteViewMaxLength = 4096, UIResources.h. The
+  existing 4000-character cut keeps every note inside the limit.)
 - The device stores a date as one 2-byte word: 7 bits hold the year,
   counted from 1904; 4 bits hold the month; 5 bits hold the day. The
   device can hold dates from 1904 through 2031. The system must not write
@@ -257,13 +271,17 @@ read failed (global law above), every all-day push candidate stops with
 
 Engineer review session 2026-12-01. All review questions answered:
 
-1. **Description length** (R1): no cap — the description syncs in full.
-   Verified against the pilot-link pack/unpack code before the decision:
-   neither the interface library nor the record format limits the
-   description; only the device record size bounds it (same law family as
-   the exceptions). An earlier 255-byte cut was proposed on a false
-   premise (an unverified "Palm limit" that does not exist) and was
-   withdrawn during the engineer review.
+1. **Description length** (R1): cut at 255 bytes with a warning. Fully
+   verified across the whole chain: pilot-link packs the description with
+   no cap and the wire format has none, but the Date Book application's
+   own record layer enforces maxDescLen = 255 (tableMaxTextItemSize,
+   fatal integrity error on a longer string — DateDB.c + Palm OS SDK
+   Table.h). The note limit is 4096 (noteViewMaxLength); the existing
+   4000-character cut is inside it. History: the first draft proposed the
+   255 cut with an unverified justification, an intermediate revision
+   removed the cap after checking only pilot-link (incomplete
+   verification), and the engineer review round (hunk session, 2026-12-01)
+   surfaced the device-app check that restored the cap.
 2. **Day Start / Day End read failure** (R2): no factory-default fallback.
    All-day push candidates stop with :day_frame_unavailable, payload for
    UI collection, retried next sync.
