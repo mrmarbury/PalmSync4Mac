@@ -9,7 +9,7 @@ Please don't open any issues yet. I know that nothing is working. That's because
 ## Installation
 
 - `brew install libusb pilot-link`
-- `mix local.hex` (if you don't have hex installed)
+- `mix local.hex` (if you don't have hex installed or want the latest version)
 - `mix deps.get`
 - `mix deps.compile`
 - `mix ash_sqlite.create`
@@ -152,7 +152,7 @@ so not every value survives the trip to the device:
   larger unit (a 59-minute-59-second lead is stored as "1 hour", not
   "60 minutes" — same instant, coarser unit).
 - Alarms more than 255 days out are capped at 255 days — the only case that
-  alarms *later* than requested.
+  alarms _later_ than requested.
 
 Rounding up is deliberate: an alarm that fires a little too early can be
 snoozed; one that fires too late is simply missed. Alarms with a positive
