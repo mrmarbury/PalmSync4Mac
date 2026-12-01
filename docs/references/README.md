@@ -12,6 +12,7 @@ them.
 | `palm-sdk/Datebook.h` | [PumpkinOS](https://github.com/migueletto/PumpkinOS) `src/DateBook/Datebook.h` — port of the original Palm OS SDK header | © Palm/Access originals; PumpkinOS redistribution |
 | `palm-sdk/Datebook.c` | PumpkinOS `src/DateBook/Datebook.c` — Date Book app source (pref load/save: creator + pref ID `'DB'`) | same as above |
 | `palm-sdk/DateBook2-Datebook.h` | PumpkinOS `src/DateBook2/Datebook.h` | same as above |
+| `palm-sdk/DateBook2-Datebook.c` | PumpkinOS `src/DateBook2/Datebook.c` — confirms the identical pref path (sysFileCDatebook, pref ID 0x00) in the Calendar-era app | same as above |
 | `pilot-link/pi-datebook.h` | [pilot-link](https://github.com/desrod/pilot-link) `include/pi-datebook.h` — DateBook DB struct + repeat/alarm enums | pilot-link (LGPL) |
 | `pilot-link/pi-datebook.c` | pilot-link `libpisock/datebook.c` — pack/unpack wire format (byte sizes) | same as above |
 | `pilot-link/pi-calendar.h` | pilot-link `include/pi-calendar.h` — CalendarDB-PDat struct (location, tz, blob) | same as above |
@@ -28,7 +29,11 @@ them.
   (`pi-datebook.c`)
 - Date Book preferences: `DatebookPreferenceType` with `dayStartHour` /
   `dayEndHour` (hour granularity); saved pref read via
-  `PrefGetAppPreferences(creator, 'DB', …)` (`Datebook.h` + `Datebook.c:445`)
+  `PrefGetAppPreferences(sysFileCDatebook, datebookPrefID, …)` where
+  `datebookPrefID = 0x00`, struct version 4 (`Datebook.h:73-74` +
+  `Datebook.c:445-451`). The `WPdaCreator` / `'DB'` line is the Fossil
+  WristPDA special case (guarded by `#if WRISTPDA`) — not applicable to
+  Palm handhelds.
 - CalendarDB-PDat (Palm OS 5.2+, `pi-calendar.h`): native `location`,
   `blob` slots, `tz` (pilot-link writes ours as NULL)
 

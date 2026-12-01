@@ -115,6 +115,11 @@ How to read this file:
 - Every string written to the device must be encoded ISO-8859-1. The system
   must not write UTF-8 bytes. (GAP — see gaps: the current fallback for
   unconvertible strings writes the unconverted string.)
+- The system must cut the description at 255 bytes. When the system cuts a
+  description, it must log a warning. (Enforced: the converter. Failure
+  shape: the device never holds a description longer than one line.
+  Engineer decision R1, 2026-12-01. VERIFY on hardware whether the device
+  tolerates more; loosen only with a ratified law change.)
 - The device stores the repeat frequency as one byte. The system must not
   write a repeat frequency above 255. An Apple rule with an interval above
   255 is unrepresentable. (Enforced: the recurrence mapper. Failure shape:
@@ -125,8 +130,24 @@ How to read this file:
 - The begin of an all-day record must be the Day Start hour of the device,
   at minute 00. The end must be the Day End hour of the device, at minute
   00. The system must read Day Start and Day End once per sync from the
-  Date Book preferences of the device. (New NIF: read preference. Open item:
-  the fallback when the pref read fails — see review questions.)
+  Date Book preferences of the device.
+- The saved preferences of the Date Book live under the creator 'date'
+  (sysFileCDatebook) with pref ID 0x00. The structure is
+  DatebookPreferenceType (version 4); dayStartHour and dayEndHour are the
+  first fields. (Verified from the Date Book application source in
+  docs/references/. The 'DB' / WPdaCreator variant in that source is the
+  Fossil WristPDA special case. It does not apply to Palm handhelds.)
+  The Garnet Calendar application on Palm OS 5.2+ may hold its day frame
+  under its own creator. The system reads 'date' / 0x00 first. A hardware
+  probe on a Palm OS 5.2+ device during VERIFY confirms the slot; the
+  constants live in one call site.
+- When the pref read fails or returns no preference, every all-day push
+  candidate must stop with the error :day_frame_unavailable. The payload
+  must carry the event headline and date (UI collection). The system must
+  not write an all-day record with a guessed day frame. Timed events are
+  not affected. The error is logged and returned. The join row keeps
+  rec_id 0, and the next sync retries. (Engineer decision R2, 2026-12-01:
+  no factory-default fallback — a clean skip beats approximate data.)
 - The system must not write the timeless flag for an Apple all-day event.
   Apple has no "no-time" events. The timeless flag is free for the Palm →
   Apple direction. (One exception: branch 3.2 of the decision tree.)
@@ -134,7 +155,9 @@ How to read this file:
 ## Classification decision tree
 
 For every push candidate, the rules below run in order. Rule 1 applies
-before rule 2 and rule 3. Exactly one branch must hold.
+before rule 2 and rule 3. Exactly one branch must hold. When the day frame
+read failed (global law above), every all-day push candidate stops with
+:day_frame_unavailable before this tree runs.
 
 1. If the event carries a recurrence rule:
 
@@ -153,7 +176,8 @@ before rule 2 and rule 3. Exactly one branch must hold.
       system must compute the date of the Nth occurrence and must write it
       as the repeat end. When the Nth occurrence is beyond the date range of
       the device, the system must write the repeat end at the last date of
-      the device range. When the rule ends by date, the repeat end is that
+      the device range and must return a warning with the event headline
+      (UI collection). When the rule ends by date, the repeat end is that
       date. When the rule has no end, repeat_forever is true. The system
       must write every exception date of the series. The record size of the
       device bounds the exception list: a record that does not fit fails the
@@ -216,17 +240,24 @@ before rule 2 and rule 3. Exactly one branch must hold.
 - A series with so many exceptions that the record exceeds the device record
   size fails the write. The join row records the failure.
 
-## Review questions for RATIFY (engineer decides before BUILD)
+## Ratification record
 
-1. Description length: the device Date Book shows a one-line description.
-   Proposal: cut the description at 255 bytes and log a warning. VERIFY on
-   hardware whether the device tolerates more.
-2. Day Start / Day End read failure: proposal — fall back to the Palm
-   factory defaults (Day Start 8, Day End 17) and log a warning.
-3. Pref creator and ID for the Date Book preferences: PumpkinOS code reads
-   them with creator 'date' (sysFileCDatebook) and pref ID 'DB', but the
-   shown code carries a WristPDA variant (WPdaCreator). Verify against the
-   real Palm SDK constants and on hardware (TX, Palm OS 5.4) before BUILD.
-4. COUNT clamping: a series with N occurrences beyond the device date range
-   gets repeat end = last device date (law 1.1 as drafted). Alternative:
-   treat as unrepresentable. The draft keeps the clamp.
+Engineer review session 2026-12-01. All review questions answered:
+
+1. **Description length** (R1): cut at 255 bytes, log a warning. Loosening
+   after the hardware probe requires a ratified law change (AMEND gate).
+2. **Day Start / Day End read failure** (R2): no factory-default fallback.
+   All-day push candidates stop with :day_frame_unavailable, payload for
+   UI collection, retried next sync.
+3. **Pref constants** (R3): verified from the Date Book application source
+   in docs/references/ — creator 'date' (sysFileCDatebook), pref ID 0x00,
+   DatebookPreferenceType v4. The 'DB'/WPdaCreator line is the Fossil
+   WristPDA special case and does not apply. The Garnet Calendar
+   (Palm OS 5.2+) pref slot is probed on hardware during VERIFY; a wrong
+   guess is safe via the R2 error path and the constants sit in one call
+   site.
+4. **COUNT clamping** (R4): clamp kept — repeat end at the last device date
+   with a warning payload for UI collection.
+
+Status: DRAFT → reviewed. Implementation starts only after the engineer
+signs this file (RATIFY).
