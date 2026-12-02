@@ -80,6 +80,39 @@ How to read this file:
   rec_id. (Enforced: delete path and exception update path. Failure shape:
   leftover occurrences on the device are a contract violation.)
 
+### Series exceptions on the Apple side
+
+- The system must derive the exception dates of a recurring series from the
+  events the fetch returns, fresh on every sync. The derived set replaces
+  the stored set each sync; the system must never accumulate exception
+  dates across syncs. A wrong entry from one sync — a transient fetch gap,
+  an expansion mismatch — must disappear on the next sync that sees the
+  occurrence. (Probe evidence, 2026-12-02: macOS EventKit carries no
+  exception or EXDATE surface; the only observable signals are the
+  detached-event identifier and the absence of a predicted occurrence.)
+- Edited occurrence: macOS fetches an edited occurrence of a series as its
+  own event with isDetached set and an identifier of the form
+  <series-identifier>/RID=<number>. The system must link it to its series by
+  stripping the "/RID=..." suffix, and must accept the stripped match only
+  when the prefix is the identifier of an event the same fetch returned —
+  the system must never guess a link. The detached event's occurrenceDate
+  is the originally scheduled date; the system must add that date to the
+  exception dates of the series. The detached event itself syncs as its own
+  record: the edit shows at its new time, the series no longer shows the
+  original slot. (Probe-verified, macOS 26.6.2, local source. The /RID=
+  suffix is an observed encoding, not a documented Apple contract — the
+  prefix-must-match guard is the containment.)
+- Deleted occurrence: macOS leaves no trace of a single-occurrence delete —
+  the series rule is unchanged and the date is simply absent from the fetch.
+  The system must detect it by expansion: expand the stored recurrence rule
+  of the series across the fetch window; every predicted occurrence date
+  the fetch does not return is an exception date. The diff applies only
+  inside the fetch window: a predicted occurrence outside the window is
+  never claimed deleted.
+- A detached event whose identifier prefix matches no fetched event is not
+  an exception source; it syncs as a standalone record and the system must
+  log a warning naming it. (Logger warning only — no new UI collectable.)
+
 ### Device database and version split
 
 - The system must hold one rule for the database choice: devices with
@@ -286,6 +319,14 @@ read failed (global law above), every all-day push candidate stops with
   contract.
 - A series with so many exceptions that the record exceeds the device record
   size fails the write. The join row records the failure.
+- Server-backed calendar sources (iCloud, CalDAV) are unmeasured: the probe
+  verified the /RID= encoding and the absence behavior on a local source
+  only. The prefix-must-match guard keeps an unverified source safe: an
+  unknown encoding degrades to standalone events, never to wrong exception
+  dates.
+- A recurrence expansion that disagrees with EventKit's writes a false
+  exception for one sync. Fresh derivation self-heals it as soon as the
+  occurrence is fetched again.
 
 ## Ratification record
 
