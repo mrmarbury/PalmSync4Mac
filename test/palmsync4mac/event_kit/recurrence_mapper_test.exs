@@ -920,4 +920,137 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
       end
     end
   end
+
+  ## Fetch-window expansion — the ingestion-side exception derivation
+
+  # occurrence_dates/3 is the derivation half of the series-exceptions law
+  # (amend 78ae68b): the ingestion path expands a series' stored rule
+  # across the fetch window so a predicted occurrence the fetch does not
+  # return can only mean the user deleted it. It must agree with the same
+  # family arithmetic and the same COUNT/UNTIL end semantics classify/3
+  # writes to the device — one expansion engine, never a second one.
+  describe "occurrence_dates/3 — fetch-window expansion" do
+    test "a daily forever rule predicts every interval-th day through the horizon" do
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(rule(), @base_monday, ~D[2026-12-13])
+
+      assert dates == Enum.to_list(Date.range(~D[2026-11-30], ~D[2026-12-13]))
+    end
+
+    test "a weekly MO/FR rule predicts only the selected weekdays" do
+      weekly =
+        rule(%{
+          "frequency" => "weekly",
+          "days_of_the_week" => [byday(0, "MO"), byday(0, "FR")]
+        })
+
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(weekly, @base_monday, ~D[2026-12-13])
+
+      # 2026-11-30 is a Monday; the FR slot starts inside the same week.
+      assert dates == [~D[2026-11-30], ~D[2026-12-04], ~D[2026-12-07], ~D[2026-12-11]]
+    end
+
+    test "a monthly by-date rule predicts the chosen day each interval-th month" do
+      monthly = rule(%{"frequency" => "monthly", "days_of_the_month" => [15]})
+
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(monthly, ~D[2026-12-15], ~D[2027-03-01])
+
+      assert dates == [~D[2026-12-15], ~D[2027-01-15], ~D[2027-02-15]]
+    end
+
+    test "a monthly by-day rule predicts the ordinal weekday each interval-th month" do
+      monthly = rule(%{"frequency" => "monthly", "days_of_the_week" => [byday(2, "TU")]})
+
+      # 2026-12-08 is the second Tuesday of December 2026 (Dec 1 was a
+      # Tuesday); January's is the 12th, February 2027's the 9th.
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(monthly, ~D[2026-12-08], ~D[2027-02-20])
+
+      assert dates == [~D[2026-12-08], ~D[2027-01-12], ~D[2027-02-09]]
+    end
+
+    test "a yearly rule predicts the base date each interval-th year" do
+      yearly = rule(%{"frequency" => "yearly", "interval" => 1})
+
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(yearly, ~D[2026-06-15], ~D[2028-07-01])
+
+      assert dates == [~D[2026-06-15], ~D[2027-06-15], ~D[2028-06-15]]
+    end
+
+    test "a COUNT rule stops expanding at its last occurrence even when the horizon is later" do
+      counted = rule(%{"count" => 5})
+
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(counted, @base_monday, ~D[2026-12-31])
+
+      assert dates == [
+               ~D[2026-11-30],
+               ~D[2026-12-01],
+               ~D[2026-12-02],
+               ~D[2026-12-03],
+               ~D[2026-12-04]
+             ]
+    end
+
+    test "a UNTIL rule stops expanding at the end date, inclusive" do
+      untilled = rule(%{"until" => "2026-12-04"})
+
+      assert {:ok, dates} =
+               RecurrenceMapper.occurrence_dates(untilled, @base_monday, ~D[2026-12-31])
+
+      assert dates == [
+               ~D[2026-11-30],
+               ~D[2026-12-01],
+               ~D[2026-12-02],
+               ~D[2026-12-03],
+               ~D[2026-12-04]
+             ]
+    end
+
+    test "an unrepresentable rule reports :unrepresentable instead of guessing" do
+      assert :unrepresentable =
+               RecurrenceMapper.occurrence_dates(
+                 rule(%{"interval" => 300}),
+                 @base_monday,
+                 ~D[2026-12-13]
+               )
+
+      bysetpos = rule(%{"set_positions" => [1]})
+
+      assert :unrepresentable =
+               RecurrenceMapper.occurrence_dates(bysetpos, @base_monday, ~D[2026-12-13])
+    end
+
+    test "a horizon before the base date expands to nothing" do
+      assert {:ok, []} =
+               RecurrenceMapper.occurrence_dates(rule(), @base_monday, ~D[2026-11-29])
+    end
+
+    property "the window expansion agrees with the brute-force day-by-day oracle" do
+      check all(
+              %{rule: rule, base: base} <- representable_gen(),
+              horizon_days <- integer(0..120)
+            ) do
+        # The oracle only ever scans inside the device date range; cap the
+        # horizon the same way so the far edge compares like for like.
+        through = min_date(Date.add(base, horizon_days), @device_max)
+        forever = %{rule | "count" => nil, "until" => nil}
+
+        assert {:ok, dates} = RecurrenceMapper.occurrence_dates(forever, base, through)
+
+        expected =
+          forever
+          |> matching_dates(base)
+          |> Stream.take_while(&(Date.compare(&1, through) != :gt))
+          |> Enum.to_list()
+
+        assert dates == expected
+      end
+    end
+
+    defp min_date(a, b), do: if(Date.compare(a, b) == :gt, do: b, else: a)
+  end
 end

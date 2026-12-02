@@ -509,4 +509,169 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
       assert Process.alive?(pid)
     end
   end
+
+  # The pinned derivation window and the series identifier used by the
+  # derivation describe below (and the fixtures at the end of this file).
+  # Attributes must precede their first use in the module body.
+  @derive_today ~D[2026-12-02]
+  @series_id "SER-222"
+
+  describe "sync_calendar/2 — series exception derivation (amend 78ae68b)" do
+    # The derivation law is window-scoped and fresh on every sync, so the
+    # tests pin the window's today (patching the deriver's clock read) and
+    # the system timezone — the payload instants' Mac-local dates are
+    # then deterministic on any host. Window below: Dec 2 through Dec 15
+    # (interval 13 = 14 fetch days), matching the worker's start_link
+    # interval from the shared setup.
+    setup do
+      patch(PalmSync4Mac.EventKit.SeriesExceptions, :local_today, fn -> @derive_today end)
+      patch(PalmSync4Mac.Utils.TMTime, :system_tz, fn -> "UTC" end)
+      :ok
+    end
+
+    test "a detached edit lands as the series' exception date and as its own standalone row",
+         %{pid: pid} do
+      detached_id = @series_id <> "/RID=818931600"
+
+      detached =
+        series_payload(~D[2026-12-06], %{
+          "apple_event_id" => detached_id,
+          "title" => "Series Test (edited)",
+          "is_detached" => true,
+          "occurrence_date" => at_utc(~D[2026-12-06], 10)
+        })
+
+      sync_once(pid, series_fetch([~D[2026-12-06]]) ++ [detached])
+
+      # The series row gained the originally scheduled slot as its
+      # exception date — the series no longer shows the original slot.
+      row = fetch_event(@series_id)
+      refute is_nil(row)
+      assert row.exception_dates == [~D[2026-12-06]]
+
+      # The detached edit is its own record: its own row under its own
+      # verbatim apple_event_id, standalone, with no exception dates.
+      edit = fetch_event(detached_id)
+      refute is_nil(edit)
+      assert edit.title == "Series Test (edited)"
+      assert edit.exception_dates == []
+    end
+
+    test "a deleted occurrence (absent from the fetch) lands as the series' exception date",
+         %{pid: pid} do
+      sync_once(pid, series_fetch([~D[2026-12-09]]))
+
+      row = fetch_event(@series_id)
+      refute is_nil(row)
+      assert row.exception_dates == [~D[2026-12-09]]
+    end
+
+    test "an intact series derives an empty set: beyond-window predictions are never claimed",
+         %{pid: pid} do
+      sync_once(pid, series_fetch())
+
+      row = fetch_event(@series_id)
+      refute is_nil(row)
+      assert row.exception_dates == []
+    end
+
+    test "a stale derived exception self-heals when the fetch observes the occurrence again",
+         %{pid: pid} do
+      sync_once(pid, series_fetch([~D[2026-12-06]]))
+
+      row = fetch_event(@series_id)
+      assert row.exception_dates == [~D[2026-12-06]]
+      first_version = row.version
+
+      # The transient gap is gone: the occurrence is back in the fetch,
+      # and the derived set REPLACES the stored set — never accumulates.
+      sync_once(pid, series_fetch())
+
+      row = fetch_event(@series_id)
+      assert row.exception_dates == []
+      assert row.version > first_version
+    end
+
+    test "an unlinkable /RID= event syncs standalone with a warning and no exception anywhere",
+         %{pid: pid} do
+      orphan_id = "ORPHAN-333/RID=42"
+
+      orphan =
+        series_payload(~D[2026-12-06], %{
+          "apple_event_id" => orphan_id,
+          "is_detached" => true,
+          "occurrence_date" => at_utc(~D[2026-12-06], 10)
+        })
+
+      log =
+        capture_log(fn ->
+          sync_once(pid, series_fetch() ++ [orphan])
+        end)
+
+      # Standalone: its own row, intact series, warning naming the event.
+      refute is_nil(fetch_event(orphan_id))
+      assert fetch_event(@series_id).exception_dates == []
+      assert fetch_event(orphan_id).exception_dates == []
+      assert log =~ orphan_id
+
+      {:ok, rows} = Ash.read(CalendarEvent)
+      assert Enum.all?(rows, &(&1.exception_dates == []))
+    end
+  end
+
+  # --- Fixtures for the series exception derivation describe above ---
+
+  @derive_interval 13
+
+  @daily_rule %{
+    "frequency" => "daily",
+    "interval" => 1,
+    "days_of_the_week" => [],
+    "days_of_the_month" => [],
+    "days_of_the_year" => [],
+    "weeks_of_the_year" => [],
+    "months" => [],
+    "set_positions" => [],
+    "count" => nil,
+    "until" => nil
+  }
+
+  defp at_utc(%Date{} = date, hour) do
+    {:ok, naive} = NaiveDateTime.new(date, Time.new!(hour, 0, 0))
+    naive |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
+  end
+
+  defp window_dates,
+    do: Enum.to_list(Date.range(@derive_today, Date.add(@derive_today, @derive_interval)))
+
+  # A port payload for one occurrence of the series, with the e1-impl-a
+  # fields the derivation reads (is_detached, occurrence_date) always
+  # present like the current port binary sends them.
+  defp series_payload(date, overrides \\ %{}) do
+    Map.merge(
+      %{
+        "apple_event_id" => @series_id,
+        "title" => "Series Test",
+        "source" => "apple",
+        "last_modified" => at_utc(~D[2026-12-01], 8),
+        "start_date" => at_utc(date, 10),
+        "end_date" => at_utc(date, 11),
+        "calendar_name" => "Calendar",
+        "deleted" => false,
+        "alarms_seconds" => [],
+        "is_all_day" => false,
+        "recurrence_rule" => @daily_rule,
+        "exception_dates" => [],
+        "multi_recurrence_rule" => false,
+        "is_detached" => false,
+        "occurrence_date" => nil
+      },
+      overrides
+    )
+  end
+
+  # Every in-window occurrence the series still has, minus the given
+  # dates — the realistic fetch shape.
+  defp series_fetch(missing \\ []),
+    do: window_dates() |> Kernel.--(missing) |> Enum.map(&series_payload/1)
 end

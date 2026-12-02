@@ -1520,4 +1520,256 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert row.last_sync_success == true
     end
   end
+
+  # --- E2E fixtures for the series-exceptions describe below ---
+
+  # The E1 cycle drives BOTH halves of the sync: the real ingestion
+  # worker (a real CalendarEventWorker GenServer with a patched port
+  # fetch) derives and stores the exception dates, then the appointment
+  # worker converts and writes. The window pins to Dec 2..Dec 15
+  # (interval 13) and the zone to UTC so every date is deterministic.
+  @e2e_today ~D[2026-12-02]
+  @e2e_interval 13
+  @e2e_series_id "E2E-SER-777"
+
+  @e2e_daily %{
+    "frequency" => "daily",
+    "interval" => 1,
+    "days_of_the_week" => [],
+    "days_of_the_month" => [],
+    "days_of_the_year" => [],
+    "weeks_of_the_year" => [],
+    "months" => [],
+    "set_positions" => [],
+    "count" => nil,
+    "until" => nil
+  }
+
+  defp e2e_at_utc(%Date{} = date, hour) do
+    {:ok, naive} = NaiveDateTime.new(date, Time.new!(hour, 0, 0))
+    naive |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
+  end
+
+  defp e2e_window_dates,
+    do: Enum.to_list(Date.range(@e2e_today, Date.add(@e2e_today, @e2e_interval)))
+
+  # One port payload per in-window occurrence of the E2E series, shaped
+  # exactly like the current Swift port binary sends it.
+  defp e2e_payload(date, overrides \\ %{}) do
+    Map.merge(
+      %{
+        "apple_event_id" => @e2e_series_id,
+        "title" => "E2E Series",
+        "source" => "apple",
+        "last_modified" => e2e_at_utc(~D[2026-12-01], 8),
+        "start_date" => e2e_at_utc(date, 10),
+        "end_date" => e2e_at_utc(date, 11),
+        "calendar_name" => "Calendar",
+        "deleted" => false,
+        "alarms_seconds" => [],
+        "is_all_day" => false,
+        "recurrence_rule" => @e2e_daily,
+        "exception_dates" => [],
+        "multi_recurrence_rule" => false,
+        "is_detached" => false,
+        "occurrence_date" => nil
+      },
+      overrides
+    )
+  end
+
+  # Every in-window occurrence the series still has, minus the given
+  # dates — the realistic fetch shape.
+  defp e2e_series_fetch(missing \\ []),
+    do: e2e_window_dates() |> Kernel.--(missing) |> Enum.map(&e2e_payload/1)
+
+  defp e2e_start_ingestion_worker do
+    patch(PalmSync4Mac.EventKit.SeriesExceptions, :local_today, fn -> @e2e_today end)
+    patch(PalmSync4Mac.Utils.TMTime, :system_tz, fn -> "UTC" end)
+
+    patch(
+      PalmSync4Mac.EventKit.PortHandler,
+      :get_events,
+      fn _interval, _calendar -> {:ok, %{"events" => []}} end
+    )
+
+    {:ok, pid} =
+      start_supervised(%{
+        id: PalmSync4Mac.EventKit.CalendarEventWorker,
+        start: {PalmSync4Mac.EventKit.CalendarEventWorker, :start_link, [[], @e2e_interval]}
+      })
+
+    :ok = Ecto.Adapters.SQL.Sandbox.allow(PalmSync4Mac.Repo, self(), pid)
+    :sys.get_state(pid)
+    pid
+  end
+
+  # One ingestion cycle with the given fetch payload, barriered so the
+  # stored rows are settled when it returns.
+  defp e2e_ingest(pid, events) do
+    patch(
+      PalmSync4Mac.EventKit.PortHandler,
+      :get_events,
+      fn _interval, _calendar -> {:ok, %{"events" => events}} end
+    )
+
+    send(pid, :auto_sync)
+    :sys.get_state(pid)
+    :ok
+  end
+
+  # The device write path for the E2E cycle: like the shared
+  # patch_device_calls, but a NEW record (rec_id 0) is assigned a fresh
+  # device id while an in-place re-write echoes the rec_id it was given —
+  # so the second cycle provably reuses the record the first one wrote.
+  defp e2e_patch_device_writes(test_pid) do
+    patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+    patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
+      send(test_pid, {:write, apt})
+
+      id = if apt.rec_id == 0, do: 100 + System.unique_integer(), else: apt.rec_id
+      {:ok, 42, 100, id}
+    end)
+
+    patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+  end
+
+  # Drain every write message the sync produced (the sync call has
+  # already returned when this runs, so the mailbox only holds writes).
+  defp e2e_drain_writes(acc \\ []) do
+    receive do
+      {:write, apt} -> e2e_drain_writes([apt | acc])
+    after
+      100 -> Enum.reverse(acc)
+    end
+  end
+
+  describe "sync_to_palm/2 — the E1 series-exceptions cycle end to end (amend 78ae68b)" do
+    test "a detached edit becomes the series' exception and its own standalone device record",
+         %{palm_user: palm_user} do
+      cal_pid = e2e_start_ingestion_worker()
+
+      detached_id = @e2e_series_id <> "/RID=818931600"
+
+      detached =
+        e2e_payload(~D[2026-12-06], %{
+          "apple_event_id" => detached_id,
+          "title" => "E2E Series (edited)",
+          "start_date" => e2e_at_utc(~D[2026-12-06], 12),
+          "end_date" => e2e_at_utc(~D[2026-12-06], 13),
+          "is_detached" => true,
+          "occurrence_date" => e2e_at_utc(~D[2026-12-06], 10)
+        })
+
+      e2e_ingest(cal_pid, e2e_series_fetch([~D[2026-12-06]]) ++ [detached])
+
+      test_pid = self()
+      e2e_patch_device_writes(test_pid)
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      apts = e2e_drain_writes()
+      series_apt = Enum.find(apts, &(&1.description == "E2E Series"))
+      edit_apt = Enum.find(apts, &(&1.description == "E2E Series (edited)"))
+      refute is_nil(series_apt)
+      refute is_nil(edit_apt)
+
+      # The series record carries the originally scheduled slot as its
+      # one exception — the series no longer shows the original slot —
+      # while the edit shows standalone at its own time.
+      assert series_apt.exceptions_actual == [%TM{tm_year: 126, tm_mon: 11, tm_mday: 6}]
+      assert edit_apt.exceptions_actual == []
+      assert edit_apt.begin.tm_mday == 6
+      assert edit_apt.begin.tm_hour == 12
+
+      # Both landed on the device under their own join rows.
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.all?(rows, &(&1.rec_id != 0 and &1.last_sync_success == true))
+    end
+
+    test "a deleted in-window occurrence rides the series record; beyond-window predictions are never claimed",
+         %{palm_user: palm_user} do
+      cal_pid = e2e_start_ingestion_worker()
+
+      # Dec 9 was deleted (absent from the fetch); the daily-forever rule
+      # also predicts occurrences past the window end (Dec 15), which
+      # must NOT be claimed.
+      e2e_ingest(cal_pid, e2e_series_fetch([~D[2026-12-09]]))
+
+      test_pid = self()
+      e2e_patch_device_writes(test_pid)
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      [series_apt] = for apt <- e2e_drain_writes(), apt.description == "E2E Series", do: apt
+
+      assert series_apt.exceptions_actual == [%TM{tm_year: 126, tm_mon: 8, tm_mday: 9}]
+    end
+
+    test "an exception derived from a transient gap self-heals, re-writing the record in place",
+         %{palm_user: palm_user} do
+      cal_pid = e2e_start_ingestion_worker()
+
+      e2e_ingest(cal_pid, e2e_series_fetch([~D[2026-12-06]]))
+
+      test_pid = self()
+      e2e_patch_device_writes(test_pid)
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      [first_apt] = for apt <- e2e_drain_writes(), apt.description == "E2E Series", do: apt
+      assert first_apt.exceptions_actual == [%TM{tm_year: 126, tm_mon: 11, tm_mday: 6}]
+
+      # The occurrence is back in the fetch: the derived set replaces the
+      # stored set, the row's version bumps, and the next sync re-writes
+      # the SAME device record without the exception.
+      e2e_ingest(cal_pid, e2e_series_fetch())
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      [second_apt] = for apt <- e2e_drain_writes(), apt.description == "E2E Series", do: apt
+
+      assert second_apt.exceptions_actual == []
+      assert second_apt.rec_id == first_apt.rec_id
+    end
+
+    test "an unlinkable /RID= event syncs standalone with a warning and no exception on any record",
+         %{palm_user: palm_user} do
+      cal_pid = e2e_start_ingestion_worker()
+
+      orphan_id = "E2E-ORPHAN-888/RID=42"
+
+      orphan =
+        e2e_payload(~D[2026-12-06], %{
+          "apple_event_id" => orphan_id,
+          "title" => "E2E Orphan",
+          "is_detached" => true,
+          "occurrence_date" => e2e_at_utc(~D[2026-12-06], 10)
+        })
+
+      log =
+        capture_log(fn -> e2e_ingest(cal_pid, e2e_series_fetch() ++ [orphan]) end)
+
+      assert log =~ orphan_id
+
+      test_pid = self()
+      e2e_patch_device_writes(test_pid)
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      apts = e2e_drain_writes()
+      orphan_apt = Enum.find(apts, &(&1.description == "E2E Orphan"))
+      series_apt = Enum.find(apts, &(&1.description == "E2E Series"))
+      refute is_nil(orphan_apt)
+      refute is_nil(series_apt)
+
+      # The orphan is no series' exception source: its record is
+      # standalone, and the intact series carries no exceptions.
+      assert orphan_apt.exceptions_actual == []
+      assert series_apt.exceptions_actual == []
+
+      assert Enum.all?(apts, &(&1.exceptions_actual == []))
+    end
+  end
 end
