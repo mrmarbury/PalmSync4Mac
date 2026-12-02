@@ -164,9 +164,14 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.UserInfoOnboardingTest do
       end)
 
       # First sync: the blank device gets onboarded with the explicit name,
-      # and every unsynced event is written to it.
+      # and every unsynced event is written to it. The reply is the sync
+      # summary (converter warnings and per-event failures — both empty
+      # for this clean batch).
       {:ok, first_palm_user_id} = UserInfoWorker.pre_sync("My TX")
-      assert :ok = AppointmentWorker.sync_to_palm(first_palm_user_id, %PilotSysInfo{})
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(first_palm_user_id, %PilotSysInfo{})
+
       assert Agent.get(write_counter, & &1) == 1
 
       # Second sync of unchanged data. The device now carries the name from
@@ -177,7 +182,9 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.UserInfoOnboardingTest do
       {:ok, second_palm_user_id} = UserInfoWorker.pre_sync("My TX")
       assert second_palm_user_id == first_palm_user_id
 
-      assert :ok = AppointmentWorker.sync_to_palm(second_palm_user_id, %PilotSysInfo{})
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(second_palm_user_id, %PilotSysInfo{})
+
       assert Agent.get(write_counter, & &1) == 1
 
       # Unchanged calendar data must not produce new device records and must

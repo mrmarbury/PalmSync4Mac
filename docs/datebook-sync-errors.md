@@ -57,6 +57,25 @@ application once — this creates the preferences the sync reads — set the
 Day Start and Day End hours, and sync again. If it persists, the device's
 preference storage may be damaged; a re-onboarding usually restores it.
 
+### `:calendar_db_unavailable`
+
+**What happened:** The sync stopped for this device. Nothing was written
+this round; every pending event got a failed sync record, and the next sync
+retries all of them automatically once the database is available. The sync
+deliberately does NOT fall back to the old Date Book database on this
+device.
+
+**Why it appears:** This Palm runs Palm OS 5.2 or newer, which keeps its
+calendar in the Calendar database (CalendarDB-PDat) — and that database
+did not open. The Calendar application on these devices creates its
+database **lazily on first launch**: a device that has never had its
+Calendar app opened genuinely has no database for the sync to write into.
+
+**How to fix it:** This one is an operator action rather than an event
+fix: start the Calendar application once on the device, then sync again.
+If the error persists after the app has been opened, the device's calendar
+database may be damaged — a device reset/restore path is the last resort.
+
 ### `:unsupported_recurrence_rule`
 
 **What happened:** The event was skipped. Nothing was written to the Palm,

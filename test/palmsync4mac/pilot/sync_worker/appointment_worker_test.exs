@@ -212,7 +212,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
 
       result = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
-      assert result == :ok
+      assert result == {:ok, %{warnings: [], failed: []}}
 
       {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
       synced = Enum.find(rows, &(&1.palm_user_id == palm_user.id))
@@ -232,7 +232,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
 
       result = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
-      assert result == :ok
+      assert result == {:ok, %{warnings: [], failed: []}}
 
       {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
       failed = Enum.find(rows, &(&1.palm_user_id == palm_user.id))
@@ -351,18 +351,20 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     test "a 5.2+ rom_version opens CalendarDB-PDat and writes the calendar path", %{
       palm_user: palm_user
     } do
+      test_pid = self()
+
       patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, name ->
-        send(self(), {:open_db, name})
+        send(test_pid, {:open_db, name})
         {:ok, 42, 1}
       end)
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_calendar_record, fn _sd, _db, _apt ->
-        send(self(), :calendar_write)
+        send(test_pid, :calendar_write)
         {:ok, 42, 100, 42}
       end)
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
-        send(self(), :datebook_write)
+        send(test_pid, :datebook_write)
         {:ok, 42, 100, 42}
       end)
 
@@ -468,6 +470,8 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
   describe "list_unsynced_for_device/1 — the deleted exclusion" do
     test "a deleted event never reaches the push list", %{palm_user: palm_user} do
+      test_pid = self()
+
       {:ok, deleted_event} =
         CalendarEvent
         |> Ash.Changeset.for_create(:create_or_update, %{
@@ -487,7 +491,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       end)
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
-        send(self(), {:write, apt.description})
+        send(test_pid, {:write, apt.description})
 
         {:ok, 42, 100, 42}
       end)
@@ -510,18 +514,20 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     test "an old rom_version opens DatebookDB and writes the datebook path", %{
       palm_user: palm_user
     } do
+      test_pid = self()
+
       patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, name ->
-        send(self(), {:open_db, name})
+        send(test_pid, {:open_db, name})
         {:ok, 42, 1}
       end)
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
-        send(self(), :datebook_write)
+        send(test_pid, :datebook_write)
         {:ok, 42, 100, 42}
       end)
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_calendar_record, fn _sd, _db, _apt ->
-        send(self(), :calendar_write)
+        send(test_pid, :calendar_write)
         {:ok, 42, 100, 42}
       end)
 
@@ -540,8 +546,10 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     test "rom_version exactly 0x05020000 is already the CalendarDB path", %{
       palm_user: palm_user
     } do
+      test_pid = self()
+
       patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, name ->
-        send(self(), {:open_db, name})
+        send(test_pid, {:open_db, name})
         {:ok, 42, 1}
       end)
 
@@ -560,13 +568,15 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
     test "a CalendarDB open failure stops the worker with :calendar_db_unavailable and never falls back",
          %{palm_user: palm_user} do
+      test_pid = self()
+
       patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, name ->
-        send(self(), {:open_db, name})
+        send(test_pid, {:open_db, name})
         {:error, 42, -1, "db open failed"}
       end)
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
-        send(self(), :datebook_write)
+        send(test_pid, :datebook_write)
         {:ok, 42, 100, 42}
       end)
 
@@ -674,12 +684,16 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
                AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
 
       assert Enum.any?(failed, fn
-        %{reason: :unsupported_recurrence_rule, headline: "Multi Rule " <> _, date: ~D[2030-06-01]} ->
-          true
+               %{
+                 reason: :unsupported_recurrence_rule,
+                 headline: "Multi Rule " <> _,
+                 date: ~D[2030-06-01]
+               } ->
+                 true
 
-        _ ->
-          false
-      end)
+               _ ->
+                 false
+             end)
     end
   end
 end

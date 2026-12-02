@@ -40,6 +40,13 @@ config :palm_sync_4_mac,
   pick_alarm: :last,
   # fallback (in seconds) when an event had alarms but all were discarded as positive
   # default: 10 minutes
-  default_alarm_seconds: 600
+  default_alarm_seconds: 600,
+  # DANGEROUS FLAG — testing and edge cases only.
+  #
+  # When true, the Palm sync pushes ALL events regardless of end date. The
+  # default sync window (events with a past end date are not pushed) exists
+  # to keep the number of device records small: a full push can fill the
+  # memory of the device. Leave this false outside tests and edge cases.
+  sync_expired: false
 
 import_config "#{config_env()}.exs"
