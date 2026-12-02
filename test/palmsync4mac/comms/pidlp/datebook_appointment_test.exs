@@ -128,21 +128,18 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
     test "an all-day event with no read day frame stops with :day_frame_unavailable" do
       event = all_day_event(~U[2026-12-01 00:00:00Z], ~U[2026-12-02 00:00:00Z])
 
+      # The collectable payload law: a per-event named error carries the
+      # full stored CalendarEvent (identity-equal to the one passed in),
+      # never a bare headline/date pair.
       assert convert(event, %{device_kind: :calendar, day_start_hour: nil, day_end_hour: 17}) ==
-               {:error,
-                %{
-                  reason: :day_frame_unavailable,
-                  headline: "Test Event",
-                  date: ~D[2026-12-01]
-                }}
+               {:error, :day_frame_unavailable, event}
     end
 
     test "an all-day event with no day end hour is equally refused" do
       event = all_day_event(~U[2026-12-01 00:00:00Z], ~U[2026-12-02 00:00:00Z])
 
       assert convert(event, %{device_kind: :calendar, day_start_hour: 8, day_end_hour: nil}) ==
-               {:error,
-                %{reason: :day_frame_unavailable, headline: "Test Event", date: ~D[2026-12-01]}}
+               {:error, :day_frame_unavailable, event}
     end
 
     test "a timed event is NOT affected by a missing day frame" do
@@ -167,8 +164,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
         )
 
       assert convert(event, %{device_kind: :calendar, day_start_hour: nil, day_end_hour: nil}) ==
-               {:error,
-                %{reason: :day_frame_unavailable, headline: "Test Event", date: ~D[2026-12-01]}}
+               {:error, :day_frame_unavailable, event}
     end
   end
 
@@ -287,7 +283,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       assert {:ok, appointment, [warning]} = convert(event)
 
       assert appointment.repeat_end == tm_date(2031, 12, 31)
-      assert warning == %{flag: :count_clamped, headline: "Test Event", date: ~D[2026-11-30]}
+      assert warning == %{flag: :count_clamped, event: event}
     end
   end
 
@@ -299,25 +295,13 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
 
       event = build_event(recurrence_rule: rule(), multi_recurrence_rule: true)
 
-      assert convert(event) ==
-               {:error,
-                %{
-                  reason: :unsupported_recurrence_rule,
-                  headline: "Test Event",
-                  date: ~D[2026-11-30]
-                }}
+      assert convert(event) == {:error, :unsupported_recurrence_rule, event}
     end
 
     test "a mapper-unrepresentable rule passes its error payload through" do
       event = build_event(recurrence_rule: rule(%{"interval" => 300}))
 
-      assert convert(event) ==
-               {:error,
-                %{
-                  reason: :unsupported_recurrence_rule,
-                  headline: "Test Event",
-                  date: ~D[2026-11-30]
-                }}
+      assert convert(event) == {:error, :unsupported_recurrence_rule, event}
     end
 
     test "a recurring timed event that spans more than one day is refused" do
@@ -328,26 +312,14 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
           end_date: ~U[2026-12-03 12:00:00Z]
         )
 
-      assert convert(event) ==
-               {:error,
-                %{
-                  reason: :unsupported_recurrence_rule,
-                  headline: "Test Event",
-                  date: ~D[2026-12-01]
-                }}
+      assert convert(event) == {:error, :unsupported_recurrence_rule, event}
     end
 
     test "a recurring all-day event spanning several days is refused" do
       event =
         all_day_event(~U[2026-12-01 00:00:00Z], ~U[2026-12-03 00:00:00Z], recurrence_rule: rule())
 
-      assert convert(event) ==
-               {:error,
-                %{
-                  reason: :unsupported_recurrence_rule,
-                  headline: "Test Event",
-                  date: ~D[2026-12-01]
-                }}
+      assert convert(event) == {:error, :unsupported_recurrence_rule, event}
     end
   end
 
@@ -500,18 +472,14 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       event =
         build_event(start_date: ~U[2033-06-01 10:00:00Z], end_date: ~U[2033-06-01 11:00:00Z])
 
-      assert convert(event) ==
-               {:error,
-                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2033-06-01]}}
+      assert convert(event) == {:error, :date_out_of_device_range, event}
     end
 
     test "an event beginning before 1904 stops with :date_out_of_device_range" do
       event =
         build_event(start_date: ~U[1899-06-01 10:00:00Z], end_date: ~U[1899-06-01 11:00:00Z])
 
-      assert convert(event) ==
-               {:error,
-                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[1899-06-01]}}
+      assert convert(event) == {:error, :date_out_of_device_range, event}
     end
 
     test "a timed span whose repeat end falls past 2031 stops the write" do
@@ -523,9 +491,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
           end_date: ~U[2032-01-02 12:00:00Z]
         )
 
-      assert convert(event) ==
-               {:error,
-                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2031-12-31]}}
+      assert convert(event) == {:error, :date_out_of_device_range, event}
     end
 
     test "an all-day span whose last shown day falls past 2031 stops the write" do
@@ -533,9 +499,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       # four days, the last of which is outside the device range.
       event = all_day_event(~U[2031-12-30 00:00:00Z], ~U[2032-01-02 00:00:00Z])
 
-      assert convert(event) ==
-               {:error,
-                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2031-12-30]}}
+      assert convert(event) == {:error, :date_out_of_device_range, event}
     end
   end
 
@@ -648,15 +612,13 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
     test "unconvertible characters become '?' and the event still syncs with a warning" do
       put_pick(:last)
 
-      assert {:ok, appointment, [warning]} = convert(build_event(title: "Board ✓ Review"))
+      event = build_event(title: "Board ✓ Review")
+
+      assert {:ok, appointment, [warning]} = convert(event)
 
       assert appointment.description == "Board ? Review"
 
-      assert warning == %{
-               flag: :lossy_substitution,
-               headline: "Board ✓ Review",
-               date: ~D[2026-11-30]
-             }
+      assert warning == %{flag: :lossy_substitution, event: event}
     end
 
     test "every unconvertible character is replaced, one '?' each" do
@@ -671,12 +633,13 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
     test "one lossy warning covers the event even when title and note both needed substitution" do
       put_pick(:last)
 
-      assert {:ok, appointment, warnings} =
-               convert(build_event(title: "Board ✓", notes: "会議"))
+      event = build_event(title: "Board ✓", notes: "会議")
+
+      assert {:ok, appointment, warnings} = convert(event)
 
       assert appointment.description == "Board ?"
       assert appointment.note == "??"
-      assert warnings == [%{flag: :lossy_substitution, headline: "Board ✓", date: ~D[2026-11-30]}]
+      assert warnings == [%{flag: :lossy_substitution, event: event}]
     end
   end
 

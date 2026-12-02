@@ -663,7 +663,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     test "a converter warning collects into the summary", %{palm_user: palm_user} do
-      {:ok, _lossy_event} =
+      {:ok, lossy_event} =
         CalendarEvent
         |> Ash.Changeset.for_create(:create_or_update, %{
           source: "apple",
@@ -689,11 +689,20 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert {:ok, %{warnings: warnings, failed: []}} =
                AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
 
-      assert %{flag: :lossy_substitution, headline: "Board ✓ Review", date: ~D[2030-06-01]} in warnings
+      # The collectable payload law: the warning entry carries the flag
+      # plus the full stored CalendarEvent that triggered it — the event
+      # the worker read, which must be the very event that was seeded.
+      assert Enum.any?(warnings, fn
+               %{flag: :lossy_substitution, event: %CalendarEvent{} = warned} ->
+                 warned.id == lossy_event.id and warned.title == "Board ✓ Review"
+
+               _ ->
+                 false
+             end)
     end
 
     test "converter failures collect into the summary's failed list", %{palm_user: palm_user} do
-      {:ok, _multi_rule_event} =
+      {:ok, multi_rule_event} =
         CalendarEvent
         |> Ash.Changeset.for_create(:create_or_update, %{
           source: "apple",
@@ -728,13 +737,14 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert {:ok, %{warnings: [], failed: failed}} =
                AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
 
+      # The collectable payload law: the failed entry is the converter's
+      # {:error, reason, event} tuple — the full stored CalendarEvent
+      # travels with the named reason, so a UI can show and repair the
+      # appointment without re-fetching it.
       assert Enum.any?(failed, fn
-               %{
-                 reason: :unsupported_recurrence_rule,
-                 headline: "Multi Rule " <> _,
-                 date: ~D[2030-06-01]
-               } ->
-                 true
+               {:error, :unsupported_recurrence_rule, %CalendarEvent{} = failed_event} ->
+                 failed_event.id == multi_rule_event.id and
+                   failed_event.multi_recurrence_rule == true
 
                _ ->
                  false
@@ -837,12 +847,9 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
                    AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
 
           assert Enum.any?(failed, fn
-                   %{
-                     reason: :day_frame_unavailable,
-                     headline: "All Day " <> _,
-                     date: ~D[2030-06-01]
-                   } ->
-                     true
+                   {:error, :day_frame_unavailable, %CalendarEvent{} = stopped_event} ->
+                     stopped_event.id == all_day_event.id and
+                       String.starts_with?(stopped_event.title, "All Day ")
 
                    _ ->
                      false
@@ -882,7 +889,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert_received :prefs_read
 
       assert Enum.any?(failed, fn
-               %{reason: :day_frame_unavailable, headline: "All Day " <> _} -> true
+               {:error, :day_frame_unavailable, %CalendarEvent{title: "All Day " <> _}} -> true
                _ -> false
              end)
     end
@@ -1124,7 +1131,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       mark_fixture_synced(palm_user.id, calendar_event)
 
-      {:ok, _event} = create_event_in_calendar("東京 Office", "Tokyo Event")
+      {:ok, tokyo_event} = create_event_in_calendar("東京 Office", "Tokyo Event")
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
         send(test_pid, {:app_info, slots, last_unique_id})
@@ -1140,7 +1147,15 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       # slot receives the substituted name, and the summary carries the
       # lossy warning for the event (the flag the catalog already
       # documents — no new one).
-      assert %{flag: :lossy_substitution, headline: "Tokyo Event", date: ~D[2030-06-01]} in warnings
+      # The category pass follows the same collectable payload law: the
+      # warning entry carries the flag plus the full event.
+      assert Enum.any?(warnings, fn
+               %{flag: :lossy_substitution, event: %CalendarEvent{} = warned} ->
+                 warned.id == tokyo_event.id and warned.calendar_name == "東京 Office"
+
+               _ ->
+                 false
+             end)
 
       assert_received {:app_info, slots, _last}
       created = Enum.find(slots, &(&1.name != "" and &1.name != "Unfiled"))
