@@ -34,6 +34,16 @@ How to read this file:
   task that introduces the atom. (Engineer direction, 2026-12-01. Enforced:
   the catalog file, extended by every task that adds an atom. Failure
   shape: an error the UI can show but the user cannot understand or fix.)
+- Every per-event named error and every warning flag the sync returns must
+  carry the full calendar event record (the stored CalendarEvent) instead
+  of a bare headline/date pair, so a future UI can show and repair
+  everything about a failed or warned event without a re-fetch. The error
+  shape is {:error, reason, event}; a warning carries its flag and the
+  event. Worker-level errors that name no single event
+  (:calendar_db_unavailable) keep their existing shape. (Engineer decision,
+  2026-12-02, recorded with the BUILD plan: collectables carry the full
+  event from birth. Failure shape: a UI that must re-fetch an event to
+  explain why it failed.)
 
 ### Time frame
 
@@ -169,8 +179,8 @@ How to read this file:
   character has no ISO-8859-1 form — the system must not skip the event
   and must not write UTF-8: it must write the string with "?" in place of
   every character that does not convert, and the sync result must carry a
-  collectable warning with the :lossy_substitution flag, the event
-  headline, and the date (UI collection). (Engineer decision R5,
+  collectable warning with the :lossy_substitution flag and the full
+  calendar event (collectable payload law, UI collection). (Engineer decision R5,
   ratification session 2026-12-01: a mangled but visible event is worth
   more than a missing one, and the flag makes the distortion findable.
   The current fallback — writing the unconverted string — is a contract
@@ -218,7 +228,8 @@ How to read this file:
   constants live in one call site.
 - When the pref read fails or returns no preference, every all-day push
   candidate must stop with the error :day_frame_unavailable. The payload
-  must carry the event headline and date (UI collection). The system must
+  must carry the full calendar event (collectable payload law, UI
+  collection). The system must
   not write an all-day record with a guessed day frame. Timed events are
   not affected. The error is logged and returned. The join row keeps
   rec_id 0, and the next sync retries. (Engineer decision R2, 2026-12-01:
@@ -251,8 +262,9 @@ read failed (global law above), every all-day push candidate stops with
       system must compute the date of the Nth occurrence and must write it
       as the repeat end. When the Nth occurrence is beyond the date range of
       the device (1904 through 2031), the system must write the repeat end
-      at 2031-12-31 and must return a warning with the event headline
-      (UI collection). When the rule ends by date, the repeat end is that
+      at 2031-12-31 and must return a warning carrying the full calendar
+      event (collectable payload law, UI collection). When the rule ends by
+      date, the repeat end is that
       date. When the rule has no end, repeat_forever is true. The system
       must write every exception date of the series. The record size of the
       device bounds the exception list: a record that does not fit fails the
@@ -267,8 +279,9 @@ read failed (global law above), every all-day push candidate stops with
       event spans more than one day and carries a recurrence rule (the
       device cannot repeat a multi-day span):
 
-      The converter must return {:error, :unsupported_recurrence_rule} with
-      the event headline and date in the payload. Nothing is written. The
+      The converter must return {:error, :unsupported_recurrence_rule,
+      event} — the full calendar event as the payload (collectable payload
+      law). Nothing is written. The
       worker logs the failure and returns the payload (a future UI shows the
       failed dates). The join row keeps rec_id 0, and the next sync retries.
 
@@ -303,7 +316,7 @@ read failed (global law above), every all-day push candidate stops with
 - Device timezone: not readable over the current NIF surface. Times are
   Mac-local. The device must run the same timezone as the Mac.
 - Unrepresentable recurrence rules: skipped with
-  :unsupported_recurrence_rule. The payload carries the headline and date
+  :unsupported_recurrence_rule. The payload carries the full calendar event
   for a future cleanup UI.
 - Multi-day timed events lose their clock times (branch 3.2, warned).
 - Availability and attendees: no Palm concept, never propagated.
