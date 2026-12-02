@@ -141,14 +141,19 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       event = all_day_event(~U[2026-12-01 00:00:00Z], ~U[2026-12-02 00:00:00Z])
 
       assert convert(event, %{device_kind: :calendar, day_start_hour: 8, day_end_hour: nil}) ==
-               {:error, %{reason: :day_frame_unavailable, headline: "Test Event", date: ~D[2026-12-01]}}
+               {:error,
+                %{reason: :day_frame_unavailable, headline: "Test Event", date: ~D[2026-12-01]}}
     end
 
     test "a timed event is NOT affected by a missing day frame" do
       put_pick(:last)
 
       assert {:ok, %DatebookAppointment{}, []} =
-               convert(build_event(), %{device_kind: :calendar, day_start_hour: nil, day_end_hour: nil})
+               convert(build_event(), %{
+                 device_kind: :calendar,
+                 day_start_hour: nil,
+                 day_end_hour: nil
+               })
     end
 
     test "the gate runs before the recurrence branch for an all-day recurring event" do
@@ -162,7 +167,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
         )
 
       assert convert(event, %{device_kind: :calendar, day_start_hour: nil, day_end_hour: nil}) ==
-               {:error, %{reason: :day_frame_unavailable, headline: "Test Event", date: ~D[2026-12-01]}}
+               {:error,
+                %{reason: :day_frame_unavailable, headline: "Test Event", date: ~D[2026-12-01]}}
     end
   end
 
@@ -189,7 +195,12 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
     test "a weekly rule carries the mapper's bitmap and computed count end" do
       put_pick(:last)
 
-      weekly = rule(%{"frequency" => "weekly", "days_of_the_week" => [%{"week" => 0, "day" => "MO"}], "count" => 2})
+      weekly =
+        rule(%{
+          "frequency" => "weekly",
+          "days_of_the_week" => [%{"week" => 0, "day" => "MO"}],
+          "count" => 2
+        })
 
       assert {:ok, appointment, []} = convert(build_event(recurrence_rule: weekly))
 
@@ -318,17 +329,25 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
         )
 
       assert convert(event) ==
-               {:error, %{reason: :unsupported_recurrence_rule, headline: "Test Event", date: ~D[2026-12-01]}}
+               {:error,
+                %{
+                  reason: :unsupported_recurrence_rule,
+                  headline: "Test Event",
+                  date: ~D[2026-12-01]
+                }}
     end
 
     test "a recurring all-day event spanning several days is refused" do
       event =
-        all_day_event(~U[2026-12-01 00:00:00Z], ~U[2026-12-03 00:00:00Z],
-          recurrence_rule: rule()
-        )
+        all_day_event(~U[2026-12-01 00:00:00Z], ~U[2026-12-03 00:00:00Z], recurrence_rule: rule())
 
       assert convert(event) ==
-               {:error, %{reason: :unsupported_recurrence_rule, headline: "Test Event", date: ~D[2026-12-01]}}
+               {:error,
+                %{
+                  reason: :unsupported_recurrence_rule,
+                  headline: "Test Event",
+                  date: ~D[2026-12-01]
+                }}
     end
   end
 
@@ -482,7 +501,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
         build_event(start_date: ~U[2033-06-01 10:00:00Z], end_date: ~U[2033-06-01 11:00:00Z])
 
       assert convert(event) ==
-               {:error, %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2033-06-01]}}
+               {:error,
+                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2033-06-01]}}
     end
 
     test "an event beginning before 1904 stops with :date_out_of_device_range" do
@@ -490,7 +510,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
         build_event(start_date: ~U[1899-06-01 10:00:00Z], end_date: ~U[1899-06-01 11:00:00Z])
 
       assert convert(event) ==
-               {:error, %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[1899-06-01]}}
+               {:error,
+                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[1899-06-01]}}
     end
 
     test "a timed span whose repeat end falls past 2031 stops the write" do
@@ -503,7 +524,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
         )
 
       assert convert(event) ==
-               {:error, %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2031-12-31]}}
+               {:error,
+                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2031-12-31]}}
     end
 
     test "an all-day span whose last shown day falls past 2031 stops the write" do
@@ -512,7 +534,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       event = all_day_event(~U[2031-12-30 00:00:00Z], ~U[2032-01-02 00:00:00Z])
 
       assert convert(event) ==
-               {:error, %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2031-12-30]}}
+               {:error,
+                %{reason: :date_out_of_device_range, headline: "Test Event", date: ~D[2031-12-30]}}
     end
   end
 
@@ -532,7 +555,13 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
 
       assert {:ok, appointment, []} = convert(event)
 
-      assert appointment.begin == %{unix_tm(~U[2026-12-01 15:00:00Z], "Asia/Tokyo") | tm_hour: 8, tm_min: 0, tm_sec: 0}
+      assert appointment.begin == %{
+               unix_tm(~U[2026-12-01 15:00:00Z], "Asia/Tokyo")
+               | tm_hour: 8,
+                 tm_min: 0,
+                 tm_sec: 0
+             }
+
       assert appointment.begin.tm_mday == 2
       assert appointment.begin.tm_mon == 11
       assert appointment.begin.tm_year == 126
@@ -622,7 +651,12 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
       assert {:ok, appointment, [warning]} = convert(build_event(title: "Board ✓ Review"))
 
       assert appointment.description == "Board ? Review"
-      assert warning == %{flag: :lossy_substitution, headline: "Board ✓ Review", date: ~D[2026-11-30]}
+
+      assert warning == %{
+               flag: :lossy_substitution,
+               headline: "Board ✓ Review",
+               date: ~D[2026-11-30]
+             }
     end
 
     test "every unconvertible character is replaced, one '?' each" do

@@ -254,10 +254,11 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert failed.last_sync_success == false
     end
 
-    test "a converter :unsupported_recurrence_rule creates a failed join row, the writeable events still sync", %{
-      palm_user: palm_user,
-      calendar_event: calendar_event
-    } do
+    test "a converter :unsupported_recurrence_rule creates a failed join row, the writeable events still sync",
+         %{
+           palm_user: palm_user,
+           calendar_event: calendar_event
+         } do
       patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name ->
         {:ok, 42, 1}
       end)
