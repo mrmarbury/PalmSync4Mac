@@ -10,27 +10,33 @@ import Foundation
 // twice against the SDK headers: zero matches for exception/EXDATE), so the
 // open question is whether the same information is observable at runtime —
 // through the identifiers and detachment flags the fetch API does expose.
-// This probe measures that on a real calendar store, on a throwaway calendar
-// it creates and removes itself. It gathers EVIDENCE ONLY: no contract
-// interpretation lives here; the engineer decides what the data means.
+// This probe measures that on real calendar data. It gathers EVIDENCE ONLY:
+// no contract interpretation lives here; the engineer decides.
 //
-// SAFETY (absolute, non-negotiable):
-//   - The probe writes ONLY to a calendar named "PalmSync E1 Probe" on a
-//     LOCAL ("On My Mac") source — never iCloud/Exchange/CalDAV.
-//   - A leftover calendar of that name is deleted before the run starts.
-//   - All fetches are scoped to the probe calendar.
-//   - A defer block removes the probe calendar on EVERY exit path.
+// TEST CALENDAR (engineer directive, 2026-12-02): all probe writes go to the
+// local calendar "ps4m-test" — the project's persistent local test calendar,
+// added by the engineer for exactly this kind of measurement (this Mac has no
+// other local calendar; every other source on it is CalDAV/subscribed, which
+// the probe must never touch). The probe NEVER deletes the "ps4m-test"
+// calendar. Its lifecycle contract is:
+//   - before the run: remove any leftover events from earlier probe runs
+//     (matched by the "E1 Probe Series" title prefix, scoped to ps4m-test);
+//   - during the run: write only the probe series into ps4m-test;
+//   - on EVERY exit path (defer): remove all probe events again, leaving the
+//     calendar itself — empty of probe debris, but present — exactly as found.
 //
 // All EventKit calls below were verified against the macOS SDK headers, not
 // from memory (AGENTS.md hard constraint): requestFullAccessToEvents
 // (EKEventStore.h, macOS 14+ async import), EKSpan thisEvent/futureEvents
-// (EKEventStore.h lines 17-29), saveEvent:span:error: / removeEvent:span:error:
-// (auto-committing, macOS 10.14+), saveCalendar:commit:error: /
-// removeCalendar:commit:error:, eventWithIdentifier:, calendarItemWithIdentifier:,
-// EKCalendarItem's calendarItemIdentifier/calendarItemExternalIdentifier/
-// hasRecurrenceRules, EKEvent's eventIdentifier/occurrenceDate/isDetached.
+// (EKEventStore.h lines 17-29), save:span: / remove:span: (the Swift imports
+// of the auto-committing saveEvent:span:error: / removeEvent:span:error:,
+// macOS 10.14+), remove with span on detached occurrences,
+// eventWithIdentifier:, calendarItemWithIdentifier:, EKCalendarItem's
+// calendarItemIdentifier/calendarItemExternalIdentifier/hasRecurrenceRules,
+// EKEvent's eventIdentifier/occurrenceDate/isDetached, EKSourceTypeLocal.
 
-let probeCalendarTitle = "PalmSync E1 Probe"
+let testCalendarTitle = "ps4m-test"
+let probeEventTitlePrefix = "E1 Probe Series"
 
 // MARK: - Formatting helpers
 
@@ -110,9 +116,9 @@ func dumpIdentifierSummary(_ events: [EKEvent], label: String) {
     }
 }
 
-/// Fetches the probe calendar's events in [windowStart, windowEnd] and dumps
-/// every occurrence plus the identifier summary. Scoped to the probe calendar
-/// so nothing outside the throwaway calendar is ever read.
+/// Fetches the test calendar's events in [windowStart, windowEnd] and dumps
+/// every occurrence plus the identifier summary. Scoped to the test calendar
+/// so nothing outside it is ever read.
 func dumpWindow(_ store: EKEventStore, calendar: EKCalendar, label: String,
                 windowStart: Date, windowEnd: Date) {
     let predicate = store.predicateForEvents(withStart: windowStart, end: windowEnd,
@@ -143,13 +149,49 @@ func lookupAndDump(_ store: EKEventStore, identifier: String, label: String) {
     }
 }
 
-/// Fetches the probe calendar's current events (unsorted — callers pick what
-/// they need from the expansion).
-func probeEvents(_ store: EKEventStore, calendar: EKCalendar,
-                 windowStart: Date, windowEnd: Date) -> [EKEvent] {
+/// Fetches the test calendar's events (callers pick what they need from the
+/// expansion).
+func testCalendarEvents(_ store: EKEventStore, calendar: EKCalendar,
+                       windowStart: Date, windowEnd: Date) -> [EKEvent] {
     let predicate = store.predicateForEvents(withStart: windowStart, end: windowEnd,
                                               calendars: [calendar])
     return store.events(matching: predicate)
+}
+
+/// Removes every probe event (matched by the "E1 Probe Series" title prefix)
+/// from the test calendar, in repeated passes until none remain. Removing the
+/// series master with span .futureEvents deletes the master and every later
+/// occurrence — i.e. the whole series, since the master is the earliest event;
+/// any detached leftovers are removed individually. The passes exist because
+/// a detached occurrence can survive the master's removal, and the probe must
+/// leave the test calendar empty of its debris even then. The test CALENDAR is
+/// never deleted (engineer directive: ps4m-test is the persistent test
+/// calendar).
+func removeProbeEvents(_ store: EKEventStore, calendar: EKCalendar,
+                       windowStart: Date, windowEnd: Date, label: String) {
+    for pass in 1...5 {
+        let debris = testCalendarEvents(store, calendar: calendar,
+                                        windowStart: windowStart, windowEnd: windowEnd)
+            .filter { $0.title?.hasPrefix(probeEventTitlePrefix) == true }
+        if debris.isEmpty {
+            print("[cleanup \(label)] pass \(pass): no probe events remain")
+            return
+        }
+        for event in debris.sorted(by: { $0.startDate < $1.startDate }) {
+            do {
+                print("[cleanup \(label)] removing '\(event.title ?? "?")' starting "
+                    + "\(dateFormatter.string(from: event.startDate)) (span .futureEvents)")
+                try store.remove(event, span: .futureEvents)
+            } catch {
+                print("[cleanup \(label)] remove failed on '\(event.title ?? "?")': \(error)")
+            }
+        }
+    }
+    let leftovers = testCalendarEvents(store, calendar: calendar,
+                                       windowStart: windowStart, windowEnd: windowEnd)
+        .filter { $0.title?.hasPrefix(probeEventTitlePrefix) == true }
+    print("[cleanup \(label)] WARNING: \(leftovers.count) probe event(s) could not be removed — "
+        + "debris remains in the test calendar")
 }
 
 /// Day-relative helper: the given day offset from today at the given local hour.
@@ -176,22 +218,24 @@ struct E1Probe {
             + "build \(ProcessInfo.processInfo.operatingSystemVersionString)) ===")
 
         let store = EKEventStore()
-        var probeCalendar: EKCalendar? = nil
+        var testCalendar: EKCalendar? = nil
 
-        // Cleanup on EVERY exit path: the engineer's calendar store must look
-        // untouched after the probe. The calendar removal takes its events
-        // with it, so one call restores the world.
+        // The cleanup window spans far beyond the scenario window so debris
+        // from any earlier run (or this one) is always within reach.
+        let cleanupStart = Calendar.current.startOfDay(for: Date())
+        let cleanupEnd = dateAt(dayOffset: 60, hour: 23)
+
+        // Cleanup on EVERY exit path: the test calendar must be left empty of
+        // probe debris. The calendar itself is NEVER removed (engineer
+        // directive: ps4m-test is the persistent local test calendar).
         defer {
-            print("=== CLEANUP ===")
-            if let calendar = probeCalendar {
-                do {
-                    try store.removeCalendar(calendar, commit: true)
-                    print("[cleanup] probe calendar '\(probeCalendarTitle)' removed and committed")
-                } catch {
-                    print("[cleanup] FAILED to remove probe calendar: \(error)")
-                }
+            print("=== CLEANUP (defer) ===")
+            if let calendar = testCalendar {
+                removeProbeEvents(store, calendar: calendar,
+                                  windowStart: cleanupStart, windowEnd: cleanupEnd,
+                                  label: "defer")
             } else {
-                print("[cleanup] no probe calendar was created; nothing to remove")
+                print("[cleanup defer] no test calendar was located; nothing to clean")
             }
         }
 
@@ -216,47 +260,34 @@ struct E1Probe {
         print("full access granted")
 
         // EventKit gotcha (header-verified — EKEventStore.h, reset discussion):
-        // a store created before the access grant can hold a stale source list,
-        // because it "brings it back to its initial state" only on reset.
-        // Since this store object was created above, possibly before the TCC
-        // answer landed, reset it so the source list reflects what the store
-        // would return for a fresh, fully-authorized store.
+        // a store created before the access grant can hold a stale source
+        // list. Reset brings it back to its initial state, as if it were
+        // released and created anew.
         print("authorizationStatus(for: .event) after request: "
             + "\(EKEventStore.authorizationStatus(for: .event).rawValue)")
         store.reset()
         print("store.reset() called (stale-source-list remedy)")
-        print("sources visible after reset: "
-            + store.sources.map { "'\($0.title)' (type \($0.sourceType.rawValue))" }
-                  .joined(separator: ", "))
 
-        // Step 2 — throwaway calendar on a LOCAL source only.
-        print("=== STEP 2: create throwaway calendar on local source ===")
+        // Step 2 — locate the engineer-designated local test calendar. The
+        // probe never creates or deletes a calendar; it refuses to touch any
+        // source that is not local.
+        print("=== STEP 2: locate local test calendar '\(testCalendarTitle)' ===")
         guard let localSource = store.sources.first(where: { $0.sourceType == .local }) else {
-            print("[STOP] no local (On My Mac) source exists — the probe refuses "
-                + "to create its calendar on iCloud/Exchange/CalDAV. Probe not run.")
+            print("[STOP] no local (On My Mac) source visible — probe not run.")
             return
         }
         print("local source found: '\(localSource.title)'")
-        for leftover in store.calendars(for: .event) where leftover.title == probeCalendarTitle {
-            print("[setup] deleting leftover probe calendar on source '\(leftover.source.title)'")
-            do {
-                try store.removeCalendar(leftover, commit: true)
-            } catch {
-                print("[STOP] could not delete leftover probe calendar: \(error)")
-                return
-            }
-        }
-        let calendar = EKCalendar(for: .event, eventStore: store)
-        calendar.title = probeCalendarTitle
-        calendar.source = localSource
-        do {
-            try store.saveCalendar(calendar, commit: true)
-        } catch {
-            print("[STOP] could not save probe calendar: \(error)")
+        guard let calendar = localSource.calendars(for: .event)
+            .first(where: { $0.title == testCalendarTitle }) else {
+            print("[STOP] local test calendar '\(testCalendarTitle)' not found on the "
+                + "local source — probe not run (it never creates calendars itself).")
             return
         }
-        probeCalendar = calendar
-        print("probe calendar created and committed on local source '\(localSource.title)'")
+        testCalendar = calendar
+        print("test calendar located: '\(calendar.title)' on local source '\(localSource.title)'")
+        removeProbeEvents(store, calendar: calendar,
+                          windowStart: cleanupStart, windowEnd: cleanupEnd,
+                          label: "pre-run")
 
         // Step 3 — daily series: 10:00-11:00 starting today+2, no end.
         // A plain daily rule with no recurrenceEnd is the simplest possible
@@ -284,8 +315,8 @@ struct E1Probe {
         print("=== STEP 4: BASELINE window dump ===")
         dumpWindow(store, calendar: calendar, label: "baseline",
                    windowStart: windowStart, windowEnd: windowEnd)
-        let baselineEvents = probeEvents(store, calendar: calendar,
-                                         windowStart: windowStart, windowEnd: windowEnd)
+        let baselineEvents = testCalendarEvents(store, calendar: calendar,
+                                                windowStart: windowStart, windowEnd: windowEnd)
         guard let anyOccurrence = baselineEvents.first else {
             print("[STOP] no occurrences fetched right after creating the series — "
                 + "EventKit contradicts its own expansion contract; nothing to measure.")
@@ -306,7 +337,7 @@ struct E1Probe {
                 try store.remove(victim, span: .thisEvent)
                 print("removed occurrence starting \(dateFormatter.string(from: victim.startDate))")
             } catch {
-                print("[unexpected] removeEvent(.thisEvent) threw: \(error)")
+                print("[unexpected] remove(span: .thisEvent) threw: \(error)")
             }
         } else {
             print("[unexpected] no occurrence found on today+6; scenario A skipped")
@@ -322,15 +353,15 @@ struct E1Probe {
         // question: is its eventIdentifier the same as the unmodified
         // occurrences' identifier?
         print("=== STEP 6: SCENARIO B — edit one occurrence (~today+12), span .thisEvent ===")
-        let eventsBeforeB = probeEvents(store, calendar: calendar,
-                                        windowStart: windowStart, windowEnd: windowEnd)
+        let eventsBeforeB = testCalendarEvents(store, calendar: calendar,
+                                              windowStart: windowStart, windowEnd: windowEnd)
         if let target = occurrence(onDay: dateAt(dayOffset: 12, hour: 0), in: eventsBeforeB) {
             do {
                 target.title = "E1 Probe Series (edited)"
                 try store.save(target, span: .thisEvent)
                 print("edited occurrence starting \(dateFormatter.string(from: target.startDate))")
             } catch {
-                print("[unexpected] saveEvent(.thisEvent) threw: \(error)")
+                print("[unexpected] save(span: .thisEvent) threw: \(error)")
             }
         } else {
             print("[unexpected] no occurrence found on today+12; scenario B skipped")
@@ -345,15 +376,15 @@ struct E1Probe {
         // truncate (which our stored-rule re-sync detection would catch), or
         // does the change manifest some other way?
         print("=== STEP 7: SCENARIO C — delete this+all future (~today+22), span .futureEvents ===")
-        let eventsBeforeC = probeEvents(store, calendar: calendar,
-                                        windowStart: windowStart, windowEnd: windowEnd)
+        let eventsBeforeC = testCalendarEvents(store, calendar: calendar,
+                                               windowStart: windowStart, windowEnd: windowEnd)
         if let victim = occurrence(onDay: dateAt(dayOffset: 22, hour: 0), in: eventsBeforeC) {
             do {
                 print("removing occurrence starting \(dateFormatter.string(from: victim.startDate)) with span .futureEvents")
                 try store.remove(victim, span: .futureEvents)
-                print("removeEvent(.futureEvents) returned without error")
+                print("remove(span: .futureEvents) returned without error")
             } catch {
-                print("[unexpected] removeEvent(.futureEvents) threw: \(error)")
+                print("[unexpected] remove(span: .futureEvents) threw: \(error)")
             }
         } else {
             print("[unexpected] no occurrence found on today+22; scenario C skipped")
