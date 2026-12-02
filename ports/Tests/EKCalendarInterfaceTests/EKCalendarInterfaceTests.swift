@@ -899,4 +899,75 @@ final class CalendarEventsTests: XCTestCase {
         XCTAssertEqual(rule?["frequency"] as? String, "daily")
         XCTAssertEqual(rule?["count"] as? Int, 3)
     }
+
+    // MARK: - Series-Exception Payload Tests (E1 AMEND, #54)
+    //
+    // The amended "Series exceptions on the Apple side" law derives
+    // exception dates on the Elixir side from three signals the payload
+    // carries: the VERBATIM identifier (an edited occurrence's identifier is
+    // "<series-id>/RID=<number>"; the law strips the suffix and requires the
+    // prefix to match a fetched event), is_detached, and occurrence_date
+    // (the originally scheduled slot of a detached occurrence). These tests
+    // pin all three end-to-end through getCalendarEvents.
+
+    func testPayloadDetachedOccurrenceCarriesVerbatimRidIdentifierAndExceptionFields() async {
+        // Reproduce the exact detached shape the E1 probe observed on
+        // macOS 26.6.2 (local source): an edited occurrence of the probe
+        // series fetched with identifier
+        // "033259E0-...:42BB230B-.../RID=818931600" — the RID being the
+        // original slot (2026-12-14 10:00 +0100) as seconds since the
+        // 2001-01-01 epoch — isDetached true, and occurrenceDate equal to
+        // the originally scheduled date. apple_event_id must carry the
+        // identifier UNCHANGED: the port never strips or normalizes the
+        // RID suffix, because the suffix matching (with its
+        // prefix-must-match guard) is the law's job on the Elixir side.
+        let event = makeMockDetachedEvent(
+            store: mockStore,
+            identifier: "033259E0-F8CB-4A0F-BAB2-5D8485394565:42BB230B-B293-450F-98E9-B684DAC52BFD/RID=818931600",
+            isDetached: true,
+            occurrenceDate: Date(timeIntervalSinceReferenceDate: 700_000_000))
+        event.title = "E1 Probe Series (edited)"
+        event.startDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        event.endDate = event.startDate.addingTimeInterval(3600)
+
+        let payload = await payloadForFirstEvent(event)
+
+        XCTAssertEqual(
+            payload?["apple_event_id"] as? String,
+            "033259E0-F8CB-4A0F-BAB2-5D8485394565:42BB230B-B293-450F-98E9-B684DAC52BFD/RID=818931600",
+            "identifier must pass through verbatim, no RID stripping in the port")
+        XCTAssertEqual(payload?["is_detached"] as? Bool, true)
+        XCTAssertEqual(payload?["occurrence_date"] as? String,
+                       ISO8601DateFormatter().string(from: Date(timeIntervalSinceReferenceDate: 700_000_000)))
+    }
+
+    func testPayloadIsDetachedFalseForPlainEvent() async {
+        // Header guarantee (EKEvent.h isDetached): an event that is not a
+        // repeating occurrence reports false — a plain non-recurring event
+        // must serialize is_detached false.
+        let payload = await payloadForFirstEvent(makeTimedEvent())
+        XCTAssertEqual(payload?["is_detached"] as? Bool, false)
+    }
+
+    func testPayloadOccurrenceDateNullWhenAbsent() async {
+        // occurrenceDate is null_unspecified in the headers ("only set if the
+        // event is part of a recurring series... nil for new events until
+        // you set startDate"). When absent, the payload carries JSON null —
+        // the same nil convention recurrence_rule uses.
+        let event = makeMockDetachedEvent(
+            store: mockStore,
+            identifier: nil,
+            isDetached: false,
+            occurrenceDate: nil)
+        event.title = "No occurrence date"
+        event.startDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        event.endDate = event.startDate.addingTimeInterval(3600)
+        // occurrenceDate deliberately absent (nil above).
+
+        let payload = await payloadForFirstEvent(event)
+        XCTAssertTrue(payload?.keys.contains("occurrence_date") == true,
+                      "occurrence_date key missing from payload")
+        XCTAssertTrue(payload?["occurrence_date"] is NSNull,
+                      "expected null, got: \(payload?["occurrence_date"] ?? "nil")")
+    }
 }
