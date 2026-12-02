@@ -65,17 +65,27 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   def handle_call({:sync_to_palm, palm_user_id, sys_info}, _from, state) do
     Logger.info("Syncing to Palm for palm_user_id: #{palm_user_id}")
 
-    case list_unsynced_for_device(palm_user_id) do
-      {:ok, []} ->
-        Logger.info("No unsynced events for palm_user_id: #{palm_user_id}")
-        {:reply, {:ok, empty_summary()}, state}
+    with {:ok, calendar_events} <- list_unsynced_for_device(palm_user_id),
+         {:ok, deletions} <- pending_deletions(palm_user_id) do
+      if calendar_events == [] and deletions == [] do
+        Logger.info(
+          "No unsynced events and no pending deletions for palm_user_id: #{palm_user_id}"
+        )
 
-      {:ok, calendar_events} ->
+        {:reply, {:ok, empty_summary()}, state}
+      else
         reply =
-          write_records(calendar_events, state.client_sd, palm_user_id, device_kind(sys_info))
+          write_records(
+            calendar_events,
+            deletions,
+            state.client_sd,
+            palm_user_id,
+            device_kind(sys_info)
+          )
 
         {:reply, reply, state}
-
+      end
+    else
       {:error, reason} ->
         Logger.error("Failed to query unsynced events: #{inspect(reason)}")
         {:reply, {:error, reason}, state}
@@ -174,6 +184,102 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
     |> Ash.read()
   end
 
+  # The deletion pass's input: deleted events that carry a join row for
+  # this device. The pass runs regardless of the sync window — the
+  # deletion law has no date qualifier, and a past deleted event must not
+  # leave an orphaned device record. The push-list exclusion already
+  # guarantees a deleted event never reaches the write path, so the join
+  # row is the only thing tying a device record to a deleted event.
+  defp pending_deletions(palm_user_id) do
+    with {:ok, all_events} <- Ash.read(CalendarEvent),
+         {:ok, sync_statuses} <- read_sync_statuses(palm_user_id) do
+      rows = Map.new(sync_statuses, &{&1.calendar_event_id, &1})
+
+      deletions =
+        all_events
+        |> Enum.filter(&(&1.deleted == true))
+        |> Enum.flat_map(&join_row_pair(rows, &1))
+
+      {:ok, deletions}
+    end
+  end
+
+  defp join_row_pair(rows, event) do
+    case Map.get(rows, event.id) do
+      %{} = join_row -> [{event, join_row}]
+      nil -> []
+    end
+  end
+
+  # The deletion law's join-row lifecycle, one deleted event at a time.
+  # A recurring series is ONE device record, so deleting the CalendarEvent
+  # deletes that one record — nothing else is needed. (A single deleted
+  # occurrence is not a deleted event at all: Apple updates the series
+  # with a new exception date and a version bump, and the ordinary update
+  # path re-writes the record in place under its existing rec_id.)
+  defp deletion_pass(client_sd, db_handle, deletions) do
+    Enum.each(deletions, fn {event, join_row} ->
+      if join_row.rec_id == 0 do
+        # rec_id 0 means the event never successfully landed on the device
+        # (a failed or skipped write left the row at its default), so
+        # there is no device record to delete: clean the join row and
+        # move on.
+        destroy_join_row(join_row, event)
+      else
+        delete_device_record(client_sd, db_handle, event, join_row)
+      end
+    end)
+  end
+
+  defp delete_device_record(client_sd, db_handle, event, join_row) do
+    case Pidlp.delete_record(client_sd, db_handle, join_row.rec_id) do
+      {:ok, _client_sd, _result} ->
+        # The device record is gone; the join row must go with it, or the
+        # next sync would try to delete a phantom record.
+        destroy_join_row(join_row, event)
+
+      {:not_found, _client_sd} ->
+        # The law: the device answering "record not found" is a
+        # success-shaped outcome — the record is already gone, so the
+        # join row is removed — and the law also demands the warning,
+        # because a missing record can mean a device reset or an on-device
+        # edit, and the log is the only trace that distinguishes those
+        # from a clean delete.
+        Logger.warning(
+          "The device reported record not found for #{inspect(event.title)} " <>
+            "(rec_id #{join_row.rec_id}); treating the delete as success and removing the join row"
+        )
+
+        destroy_join_row(join_row, event)
+
+      {:error, _client_sd, _result, message} ->
+        # Any other failure keeps the join row untouched: the event stays
+        # deleted and the row keeps its rec_id, so the next sync finds the
+        # pair again and retries the delete automatically.
+        Logger.error(
+          "Failed to delete the device record for #{inspect(event.title)} " <>
+            "(rec_id #{join_row.rec_id}): #{message}; the join row stays and the next sync retries"
+        )
+    end
+  end
+
+  # Removing the join row ends the device's association with the event. A
+  # failed destroy only logs: the row then survives with its rec_id, and
+  # the next sync's deletion pass retries the (idempotent) device delete
+  # and this cleanup together.
+  defp destroy_join_row(join_row, event) do
+    case Ash.destroy(join_row) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error(
+          "Failed to remove the join row for #{inspect(event.title)}: " <>
+            inspect(reason) <> "; the next sync retries"
+        )
+    end
+  end
+
   defp device_kind(%PilotSysInfo{rom_version: rom_version}) when rom_version >= @calendar_rom_min,
     do: :calendar
 
@@ -192,14 +298,17 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   defp write_record(client_sd, db_handle, appointment, :datebook),
     do: Pidlp.write_datebook_record(client_sd, db_handle, appointment)
 
-  defp write_records(calendar_events, client_sd, palm_user_id, device_kind) do
+  defp write_records(calendar_events, deletions, client_sd, palm_user_id, device_kind) do
     mode = OpenDbMode.build([:read, :write])
 
     case Pidlp.open_db(client_sd, 0, mode, db_name(device_kind)) do
       {:ok, _client_sd, db_handle} ->
-        # The pinned per-sync flow: read the Date Book day frame and the
-        # device category list once each, run the write pass over both
-        # results, flush the batched category mutations once, then close.
+        # The pinned per-sync flow, one open serving both passes: the
+        # deletion pass first (it needs only the handle), then the write
+        # pass machinery — day frame, categories, writes, the batched
+        # category flush — then close.
+        deletion_pass(client_sd, db_handle, deletions)
+
         ctx = conversion_ctx(device_kind, read_day_frame(client_sd))
 
         case read_categories(client_sd, db_handle, calendar_events, palm_user_id) do
