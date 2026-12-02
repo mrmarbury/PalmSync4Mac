@@ -9,6 +9,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
   import ExUnit.CaptureLog
 
+  alias Ecto.Adapters.SQL.Sandbox
   alias PalmSync4Mac.Comms.Pidlp.CategorySlot
   alias PalmSync4Mac.Comms.Pidlp.PilotSysInfo
   alias PalmSync4Mac.Comms.Pidlp.TM
@@ -1599,7 +1600,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
         start: {PalmSync4Mac.EventKit.CalendarEventWorker, :start_link, [[], @e2e_interval]}
       })
 
-    :ok = Ecto.Adapters.SQL.Sandbox.allow(PalmSync4Mac.Repo, self(), pid)
+    :ok = Sandbox.allow(PalmSync4Mac.Repo, self(), pid)
     :sys.get_state(pid)
     pid
   end
@@ -1620,15 +1621,18 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
   # The device write path for the E2E cycle: like the shared
   # patch_device_calls, but a NEW record (rec_id 0) is assigned a fresh
-  # device id while an in-place re-write echoes the rec_id it was given —
-  # so the second cycle provably reuses the record the first one wrote.
+  # device id while an in-place re-write echoes the rec_id it was given.
+  # The struct forwarded to the test carries the RESOLVED id (what the
+  # device would know after the write), so a test can prove the second
+  # cycle re-writes the record the first one created by comparing the
+  # two writes' rec_ids — the submitted struct of a new record is always
+  # 0 and could never prove reuse.
   defp e2e_patch_device_writes(test_pid) do
     patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
 
     patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
-      send(test_pid, {:write, apt})
-
       id = if apt.rec_id == 0, do: 100 + System.unique_integer(), else: apt.rec_id
+      send(test_pid, {:write, %{apt | rec_id: id}})
       {:ok, 42, 100, id}
     end)
 
@@ -1646,6 +1650,21 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
   end
 
   describe "sync_to_palm/2 — the E1 series-exceptions cycle end to end (amend 78ae68b)" do
+    # The push window law compares the stored rows' end dates against the
+    # real clock, and the E2E series row collapses at its FIRST in-window
+    # occurrence (every later occurrence carries the same last_modified,
+    # so the upsert goes stale and the row keeps the first fetch day's
+    # instants) — a time of day the wall clock may already be past, which
+    # would window-exclude the series record and make these tests pass
+    # only in the morning. The sync_expired flag is the law's own
+    # sanctioned testing hook (config.exs documents it as testing and edge
+    # cases only): it makes the push list deterministic around the clock.
+    setup do
+      Application.put_env(:palm_sync_4_mac, :sync_expired, true)
+      on_exit(fn -> Application.put_env(:palm_sync_4_mac, :sync_expired, false) end)
+      :ok
+    end
+
     test "a detached edit becomes the series' exception and its own standalone device record",
          %{palm_user: palm_user} do
       cal_pid = e2e_start_ingestion_worker()
@@ -1704,7 +1723,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       [series_apt] = for apt <- e2e_drain_writes(), apt.description == "E2E Series", do: apt
 
-      assert series_apt.exceptions_actual == [%TM{tm_year: 126, tm_mon: 8, tm_mday: 9}]
+      assert series_apt.exceptions_actual == [%TM{tm_year: 126, tm_mon: 11, tm_mday: 9}]
     end
 
     test "an exception derived from a transient gap self-heals, re-writing the record in place",

@@ -6,6 +6,7 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
 
   require Logger
 
+  alias PalmSync4Mac.EventKit.SeriesExceptions
   alias PalmSync4Mac.Utils.AlarmPicker
 
   # defaults
@@ -62,10 +63,22 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
 
     case PalmSync4Mac.EventKit.PortHandler.get_events(interval, calendar) do
       {:ok, data} ->
+        # The series-exceptions law: derive every recurring series'
+        # exception dates fresh from THIS fetch before the upsert loop
+        # runs. The derived set replaces whatever the rows stored — never
+        # accumulates — and landing it is what makes the upsert condition
+        # re-write the series (exception_dates is part of the stale check)
+        # so the device record picks the dates up on the next write pass.
+        # All unmodified occurrences of a series share one apple_event_id,
+        # so the loop collapses them into one row and every plain-id
+        # upsert below carries the same derived set.
+        derived = SeriesExceptions.derive(data["events"], interval)
+
         Enum.each(data["events"], fn cal_date ->
           {raw_alarms, cleaned} = clean_event_alarms(cal_date, default)
           log_alarm_cleaning(cal_date["apple_event_id"], raw_alarms)
           classification = clean_event_classification(cal_date)
+          classification = derived_exceptions(derived, cal_date, classification)
 
           try do
             PalmSync4Mac.Entity.EventKit.CalendarEvent
@@ -97,6 +110,18 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
     end
   end
 
+  # A recurring series' exceptions are DERIVED, never taken from the
+  # wire (macOS has no exception surface to send): the fetch's port value
+  # is always empty, and the derived set overwrites it. Events the
+  # derivation has no entry for (plain events, rule-less payloads from a
+  # stale port binary) keep the classification cleaner's verdict.
+  defp derived_exceptions(derived, cal_date, classification) do
+    case Map.fetch(derived, cal_date["apple_event_id"]) do
+      {:ok, dates} -> %{classification | exception_dates: dates}
+      :error -> classification
+    end
+  end
+
   # Trust boundary for the port payload: the Swift port normally delivers
   # alarm offsets as a list of integers, but protocol drift or a stale port
   # binary could produce anything else. A malformed value must degrade to
@@ -125,12 +150,15 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
 
   # The attribute params sent to create_or_update. Built from the raw payload
   # with the cleaned values merged over their keys, so a degraded payload
-  # stores exactly what the upsert mirror arguments compare against. The
-  # port still sends a "calendar_timezone" key that no resource attribute
-  # exists for (engineer decision: macOS EventKit exposes no
-  # calendar-timezone API, so the field was removed from the contract) —
-  # Ash >= 3.37 rejects unknown inputs with NoSuchInput, so the key is
-  # dropped here to keep the payload ingestible.
+  # stores exactly what the upsert mirror arguments compare against. Two
+  # port keys are dropped because no resource attribute exists for them:
+  # the port still sends "calendar_timezone" (engineer decision: macOS
+  # EventKit exposes no calendar-timezone API, so the field was removed
+  # from the contract), and the e1-impl-a payload's "is_detached" and
+  # "occurrence_date" carry the detached-occurrence signals the exception
+  # DERIVATION consumes (SeriesExceptions.derive/3) — they are derivation
+  # inputs, not stored state, so Ash >= 3.37 would reject them as
+  # NoSuchInput if they reached the changeset.
   defp event_params(cal_date, cleaned_alarms, classification) do
     cal_date
     |> Map.merge(%{
@@ -140,7 +168,7 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorker do
       "exception_dates" => classification.exception_dates,
       "multi_recurrence_rule" => classification.multi_recurrence_rule
     })
-    |> Map.drop(["calendar_timezone"])
+    |> Map.drop(["calendar_timezone", "is_detached", "occurrence_date"])
   end
 
   # Trust boundary for the port payload's classification keys, mirroring

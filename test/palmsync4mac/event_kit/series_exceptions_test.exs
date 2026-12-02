@@ -24,6 +24,7 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptionsTest do
 
   import ExUnit.CaptureLog
 
+  alias Ecto.Adapters.SQL.Sandbox
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
   alias PalmSync4Mac.EventKit.SeriesExceptions
   alias PalmSync4Mac.Utils.TMTime
@@ -46,7 +47,7 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptionsTest do
   }
 
   setup do
-    :ok = Ecto.Adapters.SQL.Sandbox.checkout(PalmSync4Mac.Repo)
+    :ok = Sandbox.checkout(PalmSync4Mac.Repo)
 
     # The derivation resolves Mac-local dates through TMTime's system-tz
     # path (the E2 resolution); pinning the zone keeps every payload

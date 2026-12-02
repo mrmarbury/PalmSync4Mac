@@ -128,6 +128,13 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
     Enum.find(rows, &(&1.apple_event_id == apple_event_id))
   end
 
+  # The pinned derivation window and the series identifier used by the
+  # classification-ingestion describe, the derivation describe below, and
+  # the fixtures at the end of this file. Attributes must precede their
+  # first use in the module body, so they sit above every describe.
+  @derive_today ~D[2026-12-02]
+  @series_id "SER-222"
+
   describe "sync_calendar/2 alarm cleaning" do
     # A mixed offset list exercises the whole cleaning path at once:
     # positives are discarded, the cleaned list is stored, and the very
@@ -309,16 +316,37 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
     # four classification keys must land in the stored attributes AND in
     # the new_* upsert mirror arguments — the stale re-sync below proves
     # the mirrors carry the same cleaned values the attributes got.
-    test "stores all four classification fields and ignores calendar_timezone", %{pid: pid} do
+    #
+    # The series-exceptions amendment changed what a rule-carrying event
+    # stores: exception_dates on the wire are always empty on real macOS
+    # (no EXDATE surface), and the DERIVED set replaces whatever the wire
+    # carried — so this test pins the replacement with a pinned window.
+    test "stores all four classification fields, the derived set replacing the wire's exception dates",
+         %{pid: pid} do
       apple_id = unique_apple_id("full-payload")
 
-      sync_once(pid, [classification_event_fixture(apple_id)])
+      patch(PalmSync4Mac.EventKit.SeriesExceptions, :local_today, fn -> @derive_today end)
+      patch(PalmSync4Mac.Utils.TMTime, :system_tz, fn -> "UTC" end)
+
+      # One occurrence of the series inside the pinned window (Dec 2, a
+      # Wednesday); the canonical MO/FR rule anchored there predicts
+      # Dec 4 and Dec 14 inside the window — both absent from the fetch.
+      sync_once(pid, [
+        classification_event_fixture(apple_id, %{
+          "start_date" => "2026-12-02T10:00:00Z",
+          "end_date" => "2026-12-02T11:00:00Z",
+          "exception_dates" => ["2026-12-25", "2027-01-01"]
+        })
+      ])
 
       row = fetch_event(apple_id)
       refute is_nil(row)
       assert row.is_all_day == true
       assert row.recurrence_rule == @canonical_rule
-      assert row.exception_dates == [~D[2026-12-25], ~D[2027-01-01]]
+
+      # The derived set REPLACES the wire's dates for a series — never
+      # merges with them.
+      assert row.exception_dates == [~D[2026-12-04], ~D[2026-12-14]]
       assert row.multi_recurrence_rule == false
     end
 
@@ -407,13 +435,21 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
       assert log =~ ~s(got "FREQ=WEEKLY;BYDAY=MO")
     end
 
+    # The rule is stripped because the subject here is the cleaner's
+    # non-list rescue: a rule-carrying event would have its whole
+    # exception_dates replaced by the DERIVED set (the series-exceptions
+    # law), and the cleaner's output would never reach the row. Rule-less
+    # events are the ones whose cleaned value is stored verbatim.
     test "a non-list exception_dates stores [] with a debug note", %{pid: pid} do
       apple_id = unique_apple_id("bad-exceptions")
 
       log =
         capture_log([level: :debug], fn ->
           sync_once(pid, [
-            classification_event_fixture(apple_id, %{"exception_dates" => "2026-12-25"})
+            classification_event_fixture(apple_id, %{
+              "recurrence_rule" => nil,
+              "exception_dates" => "2026-12-25"
+            })
           ])
         end)
 
@@ -488,7 +524,10 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
     # A list of dates with one unparseable string is not a SHAPE problem the
     # cleaner can fix — it is a cast failure at the attribute. The existing
     # rescue branch handles it: the worker survives, the event is skipped
-    # this round (no row), and the next sync retries it.
+    # this round (no row), and the next sync retries it. The rule is
+    # stripped for the same reason as the non-list test above: a series
+    # would have its exception_dates REPLACED by the derived set, and the
+    # garbage list would never reach the cast this test exercises.
     test "an unparseable date string inside exception_dates is rescued without a crash", %{
       pid: pid
     } do
@@ -498,7 +537,10 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
       log =
         capture_log(fn ->
           sync_once(pid, [
-            classification_event_fixture(apple_id, %{"exception_dates" => ["2026-13-45"]}),
+            classification_event_fixture(apple_id, %{
+              "recurrence_rule" => nil,
+              "exception_dates" => ["2026-13-45"]
+            }),
             classification_event_fixture(good)
           ])
         end)
@@ -509,12 +551,6 @@ defmodule PalmSync4Mac.EventKit.CalendarEventWorkerTest do
       assert Process.alive?(pid)
     end
   end
-
-  # The pinned derivation window and the series identifier used by the
-  # derivation describe below (and the fixtures at the end of this file).
-  # Attributes must precede their first use in the module body.
-  @derive_today ~D[2026-12-02]
-  @series_id "SER-222"
 
   describe "sync_calendar/2 — series exception derivation (amend 78ae68b)" do
     # The derivation law is window-scoped and fresh on every sync, so the

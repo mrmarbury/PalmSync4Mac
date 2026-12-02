@@ -78,6 +78,41 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
     end
   end
 
+  @doc """
+  Predicts the occurrence dates of one stored recurrence rule from its base
+  date through the given horizon date, inclusive — the fetch-window
+  expansion the ingestion-side exception derivation diffs against. This is
+  the same family arithmetic and the same COUNT/UNTIL end semantics
+  `classify/3` writes to the device, exposed as a date list instead of
+  device repeat fields: a rule that ends stops predicting at its last
+  occurrence, and a rule the device cannot hold reports
+  `:unrepresentable` instead of guessing, which callers treat as "no
+  expansion" rather than an error. A horizon before the base expands to
+  nothing.
+  """
+  @spec occurrence_dates(map(), Date.t(), Date.t()) :: {:ok, [Date.t()]} | :unrepresentable
+  def occurrence_dates(rule, base, through)
+      when is_map(rule) and is_struct(base, Date) and is_struct(through, Date) do
+    with {:ok, family} <- representable_family(rule, base),
+         # The headline below is only ever baked into warnings this call
+         # discards: the converter reports the clamps to the user when it
+         # classifies the same rule for writing.
+         {:ok, forever?, repeat_end, _warnings} <- end_fields(rule, base, family, "") do
+      # A rule with an end stops predicting at its last occurrence (the
+      # same inclusive end classify/3 writes); a forever rule predicts
+      # through the whole horizon. Both cap at whichever end comes first.
+      limit = if forever?, do: through, else: earlier_date(repeat_end, through)
+
+      {:ok,
+       family
+       |> occurrence_stream(base)
+       |> Stream.take_while(&(Date.compare(&1, limit) != :gt))
+       |> Enum.to_list()}
+    else
+      :error -> :unrepresentable
+    end
+  end
+
   ## Representability — decision tree branch 1.1 vs 1.2
 
   # The rule families the Date Book can hold. The interval travels inside
@@ -334,15 +369,27 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
   # Every enumerator returns the date of the Nth occurrence, or nil when
   # the Nth occurrence lies beyond the last device date. All enumerators
   # only ever consider candidates from the base date forward, matching how
-  # a recurrence series is anchored to its first occurrence.
+  # a recurrence series is anchored to its first occurrence. The streams
+  # themselves live in occurrence_stream/2 so the fetch-window expansion
+  # (occurrence_dates/3) enumerates the very same sequence — one expansion
+  # engine, never a second one.
 
-  defp nth_occurrence({:daily, interval}, base, n) do
-    date = Date.add(base, (n - 1) * interval)
-
-    if Date.compare(date, @device_max) != :gt, do: date
+  defp nth_occurrence(family, base, n) do
+    family
+    |> occurrence_stream(base)
+    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
+    |> Enum.at(n - 1)
   end
 
-  defp nth_occurrence({:weekly, interval, weekdays}, base, n) do
+  # The base-anchored occurrence sequence of one rule family, unbounded:
+  # candidates strictly before the base are dropped (the base is the
+  # series' first occurrence), and months/years that cannot hold the
+  # selected day simply produce no candidate.
+  @spec occurrence_stream(family(), Date.t()) :: Enumerable.t()
+  defp occurrence_stream({:daily, interval}, base),
+    do: Stream.iterate(base, &Date.add(&1, interval))
+
+  defp occurrence_stream({:weekly, interval, weekdays}, base) do
     week_anchor = sunday_start(base)
 
     Stream.iterate(0, &(&1 + 1))
@@ -354,19 +401,15 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
       |> Enum.map(&Date.add(week_start, &1))
     end)
     |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
-    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
-    |> Enum.at(n - 1)
   end
 
-  defp nth_occurrence({:monthly_by_day, interval, ordinal, weekday}, base, n) do
+  defp occurrence_stream({:monthly_by_day, interval, ordinal, weekday}, base) do
     month_stream(base, interval)
     |> Stream.map(fn {year, month} -> ordinal_weekday_date(year, month, ordinal, weekday) end)
     |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
-    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
-    |> Enum.at(n - 1)
   end
 
-  defp nth_occurrence({:monthly_by_date, interval, day}, base, n) do
+  defp occurrence_stream({:monthly_by_date, interval, day}, base) do
     month_stream(base, interval)
     |> Stream.map(fn {year, month} -> Date.new(year, month, day) end)
     # Months too short for the selected day have no occurrence at all
@@ -374,18 +417,14 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
     |> Stream.filter(&match?({:ok, _date}, &1))
     |> Stream.map(fn {:ok, date} -> date end)
     |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
-    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
-    |> Enum.at(n - 1)
   end
 
-  defp nth_occurrence({:yearly, interval}, base, n) do
+  defp occurrence_stream({:yearly, interval}, base) do
     Stream.iterate(0, &(&1 + 1))
     |> Stream.map(&shift_years(base, &1 * interval))
     # A year without the base date (a Feb 29 base in a non-leap year) has
     # no occurrence; the series continues at the next candidate year.
     |> Stream.filter(& &1)
-    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
-    |> Enum.at(n - 1)
   end
 
   # The month grid every interval-th month from the base month, as
@@ -396,6 +435,9 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
       {div(total, 12), rem(total, 12) + 1}
     end)
   end
+
+  # Whichever of the two dates comes first on the calendar.
+  defp earlier_date(a, b), do: if(Date.compare(a, b) == :gt, do: b, else: a)
 
   defp shift_years(base, years) do
     case Date.new(base.year + years, base.month, base.day) do
