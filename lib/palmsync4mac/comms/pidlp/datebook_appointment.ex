@@ -115,8 +115,42 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
     )
   end
 
-  @spec from_calendar_event(CalendarEvent.t(), non_neg_integer()) ::
-          {CalendarEvent.t(), DatebookAppointment.t()}
+  # The conversion context the sync worker builds per device: which Date
+  # Book flavor the record targets (the Palm OS 5.2 rom_version split) and
+  # the Day Start / Day End hours read once per sync from the device's Date
+  # Book preferences. A nil hour means the preference read failed or found
+  # no preference — the all-day conversion refuses to run on a nil frame
+  # rather than guessing one (engineer decision R2).
+  @type conversion_ctx :: %{
+          device_kind: :calendar | :datebook,
+          day_start_hour: non_neg_integer() | nil,
+          day_end_hour: non_neg_integer() | nil
+        }
+
+  # Collectable payloads for the future cleanup UI (the contract's UI
+  # collection law): every warning and error carries the event headline and
+  # the event's Mac-local date so a user can find the appointment in Apple
+  # Calendar. The flag/reason sets are the contract's named atoms; each one
+  # is documented in user-facing prose in docs/datebook-sync-errors.md.
+  @type sync_warning :: %{
+          flag: :lossy_substitution | :count_clamped | :repeat_end_clamped,
+          headline: String.t(),
+          date: Date.t()
+        }
+
+  @type sync_error :: %{
+          reason:
+            :day_frame_unavailable
+            | :unsupported_recurrence_rule
+            | :date_out_of_device_range,
+          headline: String.t(),
+          date: Date.t()
+        }
+
+  # The appointment type is referenced as t() — the bare alias form
+  # DatebookAppointment.t() never gets alias-expanded into the beam's spec
+  # chunk, which made mix dialyzer report an unknown type here (issue #50).
+  @spec from_calendar_event(CalendarEvent.t(), non_neg_integer()) :: {CalendarEvent.t(), t()}
   def from_calendar_event(%CalendarEvent{} = event, rec_id \\ 0) do
     pick = Application.fetch_env!(:palm_sync_4_mac, :pick_alarm)
 
