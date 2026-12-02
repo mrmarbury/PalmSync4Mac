@@ -119,6 +119,29 @@ func getCalendarEvents(days: Int, calendar: String?, requestId: Int?) async {
             "recurrence_rule": recurrenceRulePayload(for: event, timeZone: TimeZone.current),
             "multi_recurrence_rule": multiRecurrenceRule(for: event),
             "exception_dates": exceptionDatesPayload(for: event),
+            // Series-exception signals for the E1 amend (issue #54). An
+            // edited occurrence of a recurring series fetches as its own
+            // detached EKEvent: isDetached true, occurrenceDate = the
+            // originally scheduled slot, and an identifier of the form
+            // "<series-id>/RID=<seconds since 2001-01-01 of that slot>" —
+            // all three measured live by the E1 probe
+            // (.agents/results/result-mobile-probe-e1-01-20261201-201728.md,
+            // macOS 26.6.2, local source). The amended "Series exceptions
+            // on the Apple side" law derives exception dates on the Elixir
+            // side from these two fields plus the VERBATIM apple_event_id
+            // above (the port never strips or normalizes the /RID= suffix;
+            // the suffix matching, with its prefix-must-match guard, is the
+            // law's job). Header facts: EKEvent.isDetached is a non-optional
+            // BOOL (false for non-repeating events and unmodified
+            // occurrences), so it always serializes. EKEvent.occurrenceDate
+            // is null_unspecified ("only set if the event is part of a
+            // recurring series ... nil for new events until you set
+            // startDate"), so an absent value serializes as JSON null —
+            // the same nil convention recurrence_rule uses.
+            "is_detached": event.isDetached,
+            "occurrence_date": (event.occurrenceDate as Date?).map {
+                ISO8601DateFormatter().string(from: $0)
+            } ?? NSNull(),
                 // we are not supporting attachments for now
         ]
     }
@@ -162,18 +185,25 @@ func alarmOffsetSeconds(_ alarm: EKAlarm, eventStart: Date) -> Int {
 
 /// The exception dates (EXDATEs) of a recurring series.
 ///
-/// Always empty today, and that is a VERIFIED FINDING, not a TODO: macOS
-/// EventKit has no public surface for a series' exception dates. The headers
-/// contain no exception/EXDATE API at all. The only related public members are
-/// EKEvent.isDetached and EKEvent.occurrenceDate, which describe ONE fetched
-/// occurrence (is this a detached modification? which series slot did it come
-/// from?) — there is no public way to walk from a detached occurrence back to
-/// its parent series, so "diff detached occurrences against the series over
-/// the fetch window" would be a guess-based heuristic the sync contract does
-/// not authorize. Returning [] is the contract-safe behavior: the Palm record
-/// simply gets no exception list until a contract AMEND defines how (or
-/// whether) exception dates are extracted. See the task-2 result report for
-/// the candidate approaches considered.
+/// Always empty today — and this is a DECIDED split, not a gap. macOS
+/// EventKit has no public surface for a series' exception dates: the headers
+/// contain no exception/EXDATE API at all. What the headers DO expose is
+/// per-occurrence shape: EKEvent.isDetached (is this a detached
+/// modification?) and EKEvent.occurrenceDate (which series slot did it come
+/// from?). The E1 live probe
+/// (.agents/results/result-mobile-probe-e1-01-20261201-201728.md) then
+/// measured the missing link at runtime: a detached occurrence's identifier
+/// IS the parent series identifier plus a "/RID=<seconds since 2001-01-01
+/// of the original slot>" suffix — so the "walk back to the parent series"
+/// that once looked impossible is a deterministic identifier-prefix match.
+/// On that evidence the engineer ratified the "Series exceptions on the
+/// Apple side" law (docs/contracts/datebook-one-way-parity/laws.md): the
+/// payload carries the three raw signals (verbatim apple_event_id,
+/// is_detached, occurrence_date — all three populated by the Swift side,
+/// none interpreted here), and the Elixir side derives exception dates
+/// from them. This function therefore still returns [] — the derivation
+/// lives with the payload consumer, and this list has no meaning until
+/// then.
 func exceptionDatesPayload(for event: EKEvent) -> [String] {
     _ = event
     return []
