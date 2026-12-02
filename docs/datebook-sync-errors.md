@@ -15,6 +15,13 @@ warning tells you which detail.
 This file grows with the sync: every task that introduces a new atom or
 warning flag documents it here in the same commit.
 
+Every per-event error and warning below travels with the **full calendar
+event record** attached — errors as `{:error, reason, event}`, warnings as
+their flag plus the event — so a future reporting UI can show and repair
+the appointment without fetching it again. The one exception is the
+device-level `:calendar_db_unavailable`, which names no single event and
+keeps its bare reason shape.
+
 ---
 
 ## Errors

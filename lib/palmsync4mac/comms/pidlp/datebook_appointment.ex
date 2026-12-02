@@ -141,24 +141,23 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
         }
 
   # Collectable payloads for the future cleanup UI (the contract's UI
-  # collection law): every warning and error carries the event headline and
-  # the event's Mac-local date so a user can find the appointment in Apple
-  # Calendar. The flag/reason sets are the contract's named atoms; each one
-  # is documented in user-facing prose in docs/datebook-sync-errors.md.
+  # collection law): every warning and error carries the full stored
+  # CalendarEvent — the collectable payload law (engineer decision,
+  # 2026-12-02) — so a future UI can show and repair everything about a
+  # failed or warned event without a re-fetch. The flag/reason sets are
+  # the contract's named atoms; each one is documented in user-facing
+  # prose in docs/datebook-sync-errors.md. Worker-level errors that name
+  # no single event (:calendar_db_unavailable) keep their bare shape and
+  # never pass through here.
   @type sync_warning :: %{
           flag: :lossy_substitution | :count_clamped | :repeat_end_clamped,
-          headline: String.t(),
-          date: Date.t()
+          event: CalendarEvent.t()
         }
 
-  @type sync_error :: %{
-          reason:
-            :day_frame_unavailable
-            | :unsupported_recurrence_rule
-            | :date_out_of_device_range,
-          headline: String.t(),
-          date: Date.t()
-        }
+  @type sync_reason ::
+          :day_frame_unavailable
+          | :unsupported_recurrence_rule
+          | :date_out_of_device_range
 
   # The appointment type is referenced as t() — the bare alias form
   # DatebookAppointment.t() never gets alias-expanded into the beam's spec
@@ -174,7 +173,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   the caller logs the failure and records it in the join row.
   """
   @spec from_calendar_event(CalendarEvent.t(), non_neg_integer(), conversion_ctx()) ::
-          {:ok, t(), [sync_warning()]} | {:error, sync_error()}
+          {:ok, t(), [sync_warning()]} | {:error, sync_reason(), CalendarEvent.t()}
   def from_calendar_event(%CalendarEvent{} = event, rec_id \\ 0, ctx) when is_map(ctx) do
     headline = event.title || ""
 
@@ -189,14 +188,18 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
     base_date = date_of_tm(begin_tm)
     end_date = date_of_tm(end_tm)
 
-    with :ok <- check_base_range(base_date, headline),
-         :ok <- check_day_frame(event, ctx, headline, base_date),
+    with :ok <- check_base_range(event, base_date),
+         :ok <- check_day_frame(event, ctx),
          {:ok, plan, warnings} <-
            plan_branch(event, ctx, begin_tm, end_tm, base_date, end_date, headline),
          {:ok, strings, lossy?} <- encode_strings(event, ctx, headline) do
+      # The collectable payload law: every warning entry carries the full
+      # stored event, whatever internal shape the mapper used for it.
+      warnings = Enum.map(warnings, &%{flag: &1.flag, event: event})
+
       warnings =
         if lossy?,
-          do: warnings ++ [%{flag: :lossy_substitution, headline: headline, date: base_date}],
+          do: warnings ++ [%{flag: :lossy_substitution, event: event}],
           else: warnings
 
       {:ok, build_record(event, rec_id, strings, plan), warnings}
@@ -209,19 +212,19 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   # a record whose begin sits outside that range cannot exist on the device
   # at all, so the write stops with the named error instead of producing a
   # record the device cannot hold (A5).
-  defp check_base_range(base_date, headline) do
+  defp check_base_range(%CalendarEvent{} = event, base_date) do
     if in_device_range?(base_date) do
       :ok
     else
-      {:error, %{reason: :date_out_of_device_range, headline: headline, date: base_date}}
+      {:error, :date_out_of_device_range, event}
     end
   end
 
-  defp check_repeat_end_range(date, headline, base_date) do
+  defp check_repeat_end_range(%CalendarEvent{} = event, date) do
     if in_device_range?(date) do
       :ok
     else
-      {:error, %{reason: :date_out_of_device_range, headline: headline, date: base_date}}
+      {:error, :date_out_of_device_range, event}
     end
   end
 
@@ -235,9 +238,9 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   # a wrong hour with nothing to find it by. A clean skip beats
   # approximate data; the failed join row keeps rec_id 0 and the next
   # sync retries. Timed events never need the frame and are unaffected.
-  defp check_day_frame(event, ctx, headline, base_date) do
+  defp check_day_frame(%CalendarEvent{} = event, ctx) do
     if event.is_all_day and (is_nil(ctx.day_start_hour) or is_nil(ctx.day_end_hour)) do
-      {:error, %{reason: :day_frame_unavailable, headline: headline, date: base_date}}
+      {:error, :day_frame_unavailable, event}
     else
       :ok
     end
@@ -269,10 +272,10 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   defp recurrence_plan(event, ctx, begin_tm, end_tm, base_date, end_date, headline) do
     cond do
       event.multi_recurrence_rule ->
-        unsupported(headline, base_date)
+        {:error, :unsupported_recurrence_rule, event}
 
       not fits_one_day?(event, begin_tm, end_tm, base_date, end_date) ->
-        unsupported(headline, base_date)
+        {:error, :unsupported_recurrence_rule, event}
 
       true ->
         case RecurrenceMapper.classify(event.recurrence_rule, base_date, headline) do
@@ -288,8 +291,11 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
                exceptions: exception_tms(event.exception_dates, headline)
              }, rule_warnings}
 
-          {:error, %{reason: :unsupported_recurrence_rule} = payload} ->
-            {:error, payload}
+          # The mapper reports with its own internal headline/date shape;
+          # the collectable payload law re-wraps every error as
+          # {:error, reason, event} before it leaves the converter.
+          {:error, %{reason: :unsupported_recurrence_rule}} ->
+            {:error, :unsupported_recurrence_rule, event}
         end
     end
   end
@@ -298,7 +304,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   # ends exclusively — a single-day event ends at the next midnight — so
   # the instant span in days is exactly the number of days the record
   # shows.
-  defp all_day_plan(_event, ctx, begin_tm, base_date, end_date, headline) do
+  defp all_day_plan(event, ctx, begin_tm, base_date, end_date, _headline) do
     if Date.diff(end_date, base_date) <= 1 do
       # 2.1: a timed record spanning Day Start to Day End at minute 00 on
       # the one day. The timeless flag stays false — Apple has no "no-time"
@@ -319,7 +325,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
       # the day before the exclusive end instant.
       last_shown = Date.add(end_date, -1)
 
-      with :ok <- check_repeat_end_range(last_shown, headline, base_date) do
+      with :ok <- check_repeat_end_range(event, last_shown) do
         {pair_begin, pair_end} = day_frame_pair(begin_tm, ctx)
 
         {:ok,
@@ -338,7 +344,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   # overnight convention: the end on the same date, or on the next date
   # with the end time before the begin time (the device reads an
   # end-before-begin pair as next day).
-  defp timed_plan(_event, begin_tm, end_tm, base_date, end_date, headline) do
+  defp timed_plan(%CalendarEvent{} = event, begin_tm, end_tm, base_date, end_date, headline) do
     if fits_one_day?(%{is_all_day: false}, begin_tm, end_tm, base_date, end_date) do
       {:ok,
        %{
@@ -357,7 +363,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
           "writing a timeless daily record without clock times"
       )
 
-      with :ok <- check_repeat_end_range(end_date, headline, base_date) do
+      with :ok <- check_repeat_end_range(event, end_date) do
         {:ok,
          %{
            begin: begin_tm,
@@ -545,9 +551,6 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   defp unit_to_advance_value(:days), do: AlarmAdvanceUnit.Days.value()
 
   ## Small helpers
-
-  defp unsupported(headline, date),
-    do: {:error, %{reason: :unsupported_recurrence_rule, headline: headline, date: date}}
 
   # The record's date word packs year/month/day only, so repeat ends and
   # exception dates travel as midnight TMs (tm_mon 0-based, tm_year since

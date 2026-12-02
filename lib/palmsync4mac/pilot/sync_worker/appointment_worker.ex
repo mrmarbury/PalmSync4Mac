@@ -463,18 +463,18 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
 
             {[{:ok, warnings ++ category_warnings} | results], categories}
 
-          {:error, payload} ->
+          {:error, reason, failed_event} ->
             Logger.warning(
-              "Not writing event #{inspect(payload.headline)} on #{payload.date}: " <>
-                inspect(payload.reason)
+              "Not writing event #{inspect(failed_event.title)} on #{event_local_date(failed_event)}: " <>
+                inspect(reason)
             )
 
             upsert_join_row(palm_user_id, event.id, 0, event.version, false)
 
-            {[
-               {:error, %{reason: payload.reason, headline: payload.headline, date: payload.date}}
-               | results
-             ], categories}
+            # The collectable payload law: the failed entry is the
+            # converter's {:error, reason, event} tuple, carried whole so
+            # a future UI can show and repair the event without a re-fetch.
+            {[{:error, reason, failed_event} | results], categories}
         end
       end)
 
@@ -487,8 +487,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
       failed:
         results
         |> Enum.reverse()
-        |> Enum.filter(&match?({:error, _}, &1))
-        |> Enum.map(fn {:error, payload} -> payload end)
+        |> Enum.filter(&match?({:error, _, _}, &1))
     }
 
     {summary, categories}
@@ -508,9 +507,11 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
     {encoded, lossy?} = Iso88591.encode_lossy(event.calendar_name || "")
     name = cut_15_bytes(encoded)
 
+    # The collectable payload law: the category warning carries its flag
+    # plus the full event, like every other warning the summary reports.
     warnings =
       if lossy? do
-        [%{flag: :lossy_substitution, headline: event.title || "", date: event_local_date(event)}]
+        [%{flag: :lossy_substitution, event: event}]
       else
         []
       end
