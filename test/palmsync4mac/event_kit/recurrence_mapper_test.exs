@@ -689,7 +689,7 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
     end
 
     test "non-string until" do
-      assert_error(rule(%{"until" => 12345}), @base_monday)
+      assert_error(rule(%{"until" => 12_345}), @base_monday)
     end
 
     test "an unknown weekday code in a weekly rule" do
@@ -709,9 +709,11 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
     # Bases stay inside the device range with a day <= 28 so every generated
     # (year, month, day) triple is a valid date without month-length checks.
     defp base_gen do
-      gen all y <- integer(1904..2031),
-              m <- integer(1..12),
-              d <- integer(1..28) do
+      gen all(
+            y <- integer(1904..2031),
+            m <- integer(1..12),
+            d <- integer(1..28)
+          ) do
         Date.new!(y, m, d)
       end
     end
@@ -719,18 +721,20 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
     # A rule the laws classify as representable, across all five families
     # with arbitrary intervals, selectors, and end conditions.
     defp representable_gen do
-      gen all family <- member_of([:daily, :weekly, :monthly_by_day, :monthly_by_date, :yearly]),
-              interval <- integer(1..255),
-              base <- base_gen(),
-              ordinal <- member_of([1, 2, 3, 4, -1]),
-              weekday <- member_of(@weekday_codes),
-              month_day <- integer(1..31),
-              week_days <- list_of(member_of(@weekday_codes), max_length: 7, uniq?: true),
-              count <- integer(1..300),
-              until_year <- integer(1900..2150),
-              until_month <- integer(1..12),
-              until_day <- integer(1..28),
-              end_kind <- member_of([:forever, :count, :until]) do
+      gen all(
+            family <- member_of([:daily, :weekly, :monthly_by_day, :monthly_by_date, :yearly]),
+            interval <- integer(1..255),
+            base <- base_gen(),
+            ordinal <- member_of([1, 2, 3, 4, -1]),
+            weekday <- member_of(@weekday_codes),
+            month_day <- integer(1..31),
+            week_days <- list_of(member_of(@weekday_codes), max_length: 7, uniq?: true),
+            count <- integer(1..300),
+            until_year <- integer(1900..2150),
+            until_month <- integer(1..12),
+            until_day <- integer(1..28),
+            end_kind <- member_of([:forever, :count, :until])
+          ) do
         rule =
           case family do
             :daily ->
@@ -770,7 +774,10 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
               %{rule | "count" => count}
 
             :until ->
-              %{rule | "until" => Date.new!(until_year, until_month, until_day) |> Date.to_iso8601()}
+              %{
+                rule
+                | "until" => Date.new!(until_year, until_month, until_day) |> Date.to_iso8601()
+              }
           end
 
         %{rule: rule, base: base, family: family, interval: interval}
@@ -778,7 +785,7 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
     end
 
     property "the frequency byte is the rule interval and never leaves 1..255" do
-      check all %{rule: rule, base: base, interval: interval} <- representable_gen() do
+      check all(%{rule: rule, base: base, interval: interval} <- representable_gen()) do
         assert {:ok, fields, _warnings} = RecurrenceMapper.classify(rule, base, @headline)
         assert fields.repeat_frequency == interval
         assert fields.repeat_frequency in 1..255
@@ -786,7 +793,7 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
     end
 
     property "repeat_end never leaves the device date range 1904-2031" do
-      check all %{rule: rule, base: base} <- representable_gen() do
+      check all(%{rule: rule, base: base} <- representable_gen()) do
         assert {:ok, fields, _warnings} = RecurrenceMapper.classify(rule, base, @headline)
 
         assert Date.compare(fields.repeat_end, @device_min) in [:eq, :gt]
@@ -795,8 +802,10 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
     end
 
     property "Nth-occurrence computation agrees with a brute-force day-by-day expansion" do
-      check all %{rule: rule, base: base} <- representable_gen(),
-                count <- integer(1..25) do
+      check all(
+              %{rule: rule, base: base} <- representable_gen(),
+              count <- integer(1..25)
+            ) do
         counted = %{rule | "count" => count, "until" => nil}
 
         assert {:ok, fields, warnings} = RecurrenceMapper.classify(counted, base, @headline)
@@ -830,7 +839,7 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
 
     defp matching_dates(rule, base) do
       Stream.iterate(base, &Date.add(&1, 1))
-      |> Stream.take_while(&Date.compare(&1, @device_max) != :gt)
+      |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
       |> Stream.filter(&matches?(rule, base, &1))
     end
 
@@ -845,7 +854,9 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
       weeks = div(Date.diff(sunday_start(date), sunday_start(base)), 7)
 
       date_day = weekday_index(date)
-      Date.compare(date, base) != :lt and date_day in selected and rem(weeks, rule["interval"]) == 0
+
+      Date.compare(date, base) != :lt and date_day in selected and
+        rem(weeks, rule["interval"]) == 0
     end
 
     defp matches?(%{"frequency" => "monthly", "days_of_the_week" => [entry]} = rule, base, date) do
@@ -897,7 +908,7 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
 
       case ordinal do
         -1 ->
-          last_day = Date.days_in_month(year, month)
+          last_day = Date.days_in_month(Date.new!(year, month, 1))
           last = Date.new!(year, month, last_day)
           last_widx = weekday_index(last)
           back = rem(last_widx - widx + 7, 7)

@@ -1,0 +1,486 @@
+defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
+  @moduledoc """
+  Classifies one stored recurrence rule (the canonical object the Swift
+  port serialized for a single EKRecurrenceRule — see
+  CalendarEvent.recurrence_rule) into the Palm Date Book repeat fields,
+  or refuses it with the named error when the device cannot hold the rule
+  without distortion.
+
+  This module implements branch 1 of the contract's classification decision
+  tree: the representability split between branches 1.1 and 1.2 lives in
+  `classify/3`, and the repeat-end arithmetic (COUNT, UNTIL, forever)
+  implements the 'Encoding and byte limits' date-word law. It is pure: no
+  NIF calls, no repository, no process state. The multi-RRULE case
+  (EventKit exposing more than one rule) is NOT classified here — the
+  converter reads the stored multi_recurrence_rule marker and stops the
+  write before this module runs.
+
+  The caller passes the rule only when the event carries one; passing nil
+  is a programming error and raises FunctionClauseError, because "no rule"
+  is branch 2/3 of the decision tree (a plain or all-day record), not an
+  unrepresentable rule.
+  """
+
+  alias PalmSync4Mac.Comms.Pidlp.DayOfMonthType
+  alias PalmSync4Mac.Comms.Pidlp.RepeatType
+
+  # The device date word holds 1904 through 2031 (7 bits of year counted
+  # from 1904, 4 bits of month, 5 bits of day — verified against the
+  # pilot-link pack/unpack code). Every date this module emits stays inside
+  # the range on both ends: a repeat end beyond 2031 clamps to the last
+  # device date, and an end before 1904 (only reachable through imported
+  # calendar-file drift) clamps to the first.
+  @device_min ~D[1904-01-01]
+  @device_max ~D[2031-12-31]
+
+  # Weekday codes as the port serializes them (RFC 5545 BYDAY naming,
+  # uppercase). The list position IS the Palm bitmap slot: Sunday first,
+  # matching the Sun-Sat order of the record's repeatDays byte and the
+  # device's Sunday week start.
+  @weekday_codes ~w(SU MO TU WE TH FR SA)
+
+  @type repeat_fields :: %{
+          repeat_type: integer(),
+          repeat_frequency: integer(),
+          repeat_days: list(integer()),
+          repeat_day: integer(),
+          repeat_weekstart: integer(),
+          repeat_forever: boolean(),
+          repeat_end: Date.t()
+        }
+
+  @type warning :: %{
+          flag: :count_clamped | :repeat_end_clamped,
+          headline: String.t(),
+          date: Date.t()
+        }
+
+  @type unsupported :: %{
+          reason: :unsupported_recurrence_rule,
+          headline: String.t(),
+          date: Date.t()
+        }
+
+  @spec classify(rule :: map(), base :: Date.t(), headline :: String.t()) ::
+          {:ok, repeat_fields(), [warning()]} | {:error, unsupported()}
+  def classify(rule, base, headline)
+      when is_map(rule) and is_struct(base, Date) and is_binary(headline) do
+    with {:ok, family} <- representable_family(rule, base),
+         {:ok, forever?, repeat_end, warnings} <- end_fields(rule, base, family, headline) do
+      {:ok, to_fields(family, forever?, repeat_end), warnings}
+    else
+      :error ->
+        # Branch 1.2: nothing is written, the payload carries the headline
+        # and date for a future cleanup UI, and the failed join row keeps
+        # rec_id 0 so the next sync retries — the failure clears by itself
+        # once the user fixes the event.
+        {:error, %{reason: :unsupported_recurrence_rule, headline: headline, date: base}}
+    end
+  end
+
+  ## Representability — decision tree branch 1.1 vs 1.2
+
+  # The rule families the Date Book can hold. The interval travels inside
+  # every family because it becomes the repeat frequency byte. The selector
+  # shapes are per family: weekly carries a weekday bitmap, monthly-by-day
+  # one ordinal weekday, monthly-by-date one day number, yearly nothing
+  # (it repeats the base date).
+  @typep family ::
+           {:daily, interval :: pos_integer()}
+           | {:weekly, pos_integer(), [weekday_index :: 0..6]}
+           | {:monthly_by_day, pos_integer(), ordinal :: -1 | 1..4, 0..6}
+           | {:monthly_by_date, pos_integer(), day :: 1..31}
+           | {:yearly, pos_integer()}
+
+  @spec representable_family(map(), Date.t()) :: {:ok, family()} | :error
+  defp representable_family(rule, base) do
+    with {:ok, interval} <- interval(rule["interval"]),
+         :ok <- reject_global_selectors(rule) do
+      family_fields(rule, base, interval)
+    end
+  end
+
+  # The frequency byte is one byte: an interval above 255 cannot be written.
+  # EventKit guarantees an interval of at least 1, so anything below it (or
+  # not an integer at all) is protocol drift and is classified, not assumed.
+  defp interval(interval) when is_integer(interval) and interval in 1..255,
+    do: {:ok, interval}
+
+  defp interval(_), do: :error
+
+  # BYSETPOS, day-of-the-year and week-of-the-year selectors have no Date
+  # Book representation for ANY frequency, so they are rejected before the
+  # per-family shapes are examined.
+  defp reject_global_selectors(rule) do
+    if empty?(rule["set_positions"]) and empty?(rule["days_of_the_year"]) and
+         empty?(rule["weeks_of_the_year"]) do
+      :ok
+    else
+      :error
+    end
+  end
+
+  defp empty?(nil), do: true
+  defp empty?([]), do: true
+  defp empty?(_), do: false
+
+  # A daily rule repeats every Nth day, full stop. EventKit's daily
+  # initializer carries no day selectors, so any selector on a daily rule
+  # is drift that would distort the plain daily cadence if it were ignored
+  # — the global law forbids writing approximate data, so the rule is
+  # refused instead.
+  defp family_fields(%{"frequency" => "daily"} = rule, _base, interval) do
+    if empty?(rule["days_of_the_week"]) and empty?(rule["days_of_the_month"]) and
+         empty?(rule["months"]) do
+      {:ok, {:daily, interval}}
+    else
+      :error
+    end
+  end
+
+  # A weekly rule selects weekdays. Ordinal BYDAY entries (a week number
+  # other than 0/null) belong to monthly-by-day only — "first Monday of
+  # every week" is not a weekly cadence, and the bitmap cannot encode an
+  # ordinal, so such a rule is refused. Plain entries select days into the
+  # 7-slot Sun-Sat bitmap; an empty selection repeats the event's own
+  # weekday (EventKit's "every week" semantics), because an all-zero
+  # bitmap would repeat on no day at all.
+  defp family_fields(%{"frequency" => "weekly"} = rule, base, interval) do
+    if empty?(rule["days_of_the_month"]) and empty?(rule["months"]) do
+      case weekday_selection(rule["days_of_the_week"], base) do
+        {:ok, weekdays} -> {:ok, {:weekly, interval, weekdays}}
+        :error -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  # A monthly rule is either by-day (one ordinal weekday) or by-date (one
+  # day of the month) — never both (a union of the two selectors is
+  # neither pure form), never none (nothing selected), and never scoped to
+  # months (EventKit's monthly initializers take no months).
+  defp family_fields(%{"frequency" => "monthly"} = rule, _base, interval) do
+    cond do
+      not empty?(rule["months"]) ->
+        :error
+
+      not empty?(rule["days_of_the_week"]) and not empty?(rule["days_of_the_month"]) ->
+        :error
+
+      not empty?(rule["days_of_the_week"]) ->
+        monthly_by_day(rule["days_of_the_week"], interval)
+
+      not empty?(rule["days_of_the_month"]) ->
+        monthly_by_date(rule["days_of_the_month"], interval)
+
+      true ->
+        :error
+    end
+  end
+
+  # A yearly rule must repeat ONE date — and since the Date Book's yearly
+  # repeat replays the record's own begin date, that date can only be the
+  # base date. Month and day-of-month selectors are acceptable exactly when
+  # they resolve to the base date (BYMONTH alone leaves the day to the
+  # start date, BYMONTHDAY alone leaves the month to it); any other
+  # selector combination — a different month, a different day, several
+  # values, or any weekday entry — describes a date the device cannot
+  # replay from the record and is refused.
+  defp family_fields(%{"frequency" => "yearly"} = rule, base, interval) do
+    months = rule["months"]
+    month_days = rule["days_of_the_month"]
+
+    months_base? = empty?(months) or (is_list(months) and months == [base.month])
+    days_base? = empty?(month_days) or (is_list(month_days) and month_days == [base.day])
+
+    if empty?(rule["days_of_the_week"]) and months_base? and days_base? do
+      {:ok, {:yearly, interval}}
+    else
+      :error
+    end
+  end
+
+  # Any other frequency string — hourly, minutely (defensive: EventKit
+  # cannot produce them through its rule initializers, but imported
+  # calendar files could), or an unrecognized value — has no Date Book
+  # repeat type. This clause also catches a rule without a frequency key.
+  defp family_fields(_rule, _base, _interval), do: :error
+
+  # The ordinal semantics are EKRecurrenceDayOfWeek.weekNumber, verified
+  # against the macOS EventKit headers by the Swift port task (not assumed
+  # from iOS documentation): 0 means every such weekday, positive 1-4 mean
+  # the first through fourth, -1 means the LAST week of the month counted
+  # from the end. Only 1-4 and -1 have a DayOfMonthType slot; 0 ("every
+  # Tuesday of the month") and anything above fourth or below -1 do not.
+  defp monthly_by_day([%{"week" => ordinal, "day" => code}], interval)
+       when ordinal in [1, 2, 3, 4, -1] and code in @weekday_codes,
+       do: {:ok, {:monthly_by_day, interval, ordinal, weekday_index_of_code(code)}}
+
+  defp monthly_by_day(_, _), do: :error
+
+  # Exactly one day of the month, 1..31. Months without that day simply
+  # have no occurrence (RFC BYMONTHDAY semantics — the Palm agrees by
+  # not matching). Negative values count from the month end in RFC terms
+  # and have no Palm form.
+  defp monthly_by_date([day], interval) when is_integer(day) and day in 1..31,
+    do: {:ok, {:monthly_by_date, interval, day}}
+
+  defp monthly_by_date(_, _), do: :error
+
+  defp weekday_selection(nil, base), do: {:ok, [weekday_index(base)]}
+  defp weekday_selection([], base), do: {:ok, [weekday_index(base)]}
+
+  defp weekday_selection(entries, _base) do
+    entries
+    |> Enum.reduce_while({:ok, []}, fn
+      entry, {:ok, acc} when is_map(entry) and not is_struct(entry) ->
+        # Matching the entry as a map pattern requires BOTH keys to be
+        # present — the port always serializes week (0 for plain entries)
+        # and day together, so a missing key is drift. A present "week" of
+        # 0 or null is the plain-weekday form; any other ordinal on a
+        # weekly rule, or an unknown weekday code, is refused.
+        case entry do
+          %{"week" => week, "day" => code} when week in [0, nil] and code in @weekday_codes ->
+            {:cont, {:ok, [weekday_index_of_code(code) | acc]}}
+
+          _ ->
+            {:halt, :error}
+        end
+
+      _entry, {:ok, _acc} ->
+        {:halt, :error}
+    end)
+    |> case do
+      {:ok, weekdays} -> {:ok, weekdays |> Enum.reverse() |> Enum.uniq()}
+      :error -> :error
+    end
+  end
+
+  ## Repeat end — COUNT, UNTIL, forever
+
+  @spec end_fields(map(), Date.t(), family(), String.t()) ::
+          {:ok, boolean(), Date.t(), [warning()]} | :error
+  defp end_fields(rule, base, family, headline) do
+    count = rule["count"]
+    until = rule["until"]
+
+    cond do
+      # EventKit's recurrence end is exclusive-or (a date end has no count,
+      # a count end has no date) and RFC 5545 forbids carrying both. A rule
+      # with both is drift and is refused rather than guessed at.
+      not is_nil(count) and not is_nil(until) ->
+        :error
+
+      # COUNT: the repeat end is the date of the Nth occurrence.
+      not is_nil(count) ->
+        if is_integer(count) and count >= 1 do
+          count_end(family, base, count, headline)
+        else
+          :error
+        end
+
+      # UNTIL: the repeat end is the end date itself.
+      is_binary(until) ->
+        until_end(until, base, headline)
+
+      is_nil(until) ->
+        {:ok, true, base, []}
+
+      true ->
+        :error
+    end
+  end
+
+  defp count_end(family, base, n, headline) do
+    case nth_occurrence(family, base, n) do
+      # The count runs past the last device date: the repeat end clamps to
+      # 2031-12-31 and the warning tells the user their series continues
+      # on the Mac beyond what the device can show (engineer decision R4).
+      nil ->
+        {:ok, false, @device_max, [%{flag: :count_clamped, headline: headline, date: base}]}
+
+      date ->
+        {:ok, false, date, []}
+    end
+  end
+
+  defp until_end(until, base, headline) do
+    case Date.from_iso8601(until) do
+      {:ok, date} ->
+        cond do
+          Date.compare(date, @device_max) == :gt ->
+            {:ok, false, @device_max,
+             [%{flag: :repeat_end_clamped, headline: headline, date: base}]}
+
+          Date.compare(date, @device_min) == :lt ->
+            {:ok, false, @device_min,
+             [%{flag: :repeat_end_clamped, headline: headline, date: base}]}
+
+          true ->
+            {:ok, false, date, []}
+        end
+
+      :error ->
+        :error
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  ## Nth-occurrence arithmetic (COUNT ends)
+
+  # Every enumerator returns the date of the Nth occurrence, or nil when
+  # the Nth occurrence lies beyond the last device date. All enumerators
+  # only ever consider candidates from the base date forward, matching how
+  # a recurrence series is anchored to its first occurrence.
+
+  defp nth_occurrence({:daily, interval}, base, n) do
+    date = Date.add(base, (n - 1) * interval)
+
+    if Date.compare(date, @device_max) != :gt, do: date
+  end
+
+  defp nth_occurrence({:weekly, interval, weekdays}, base, n) do
+    week_anchor = sunday_start(base)
+
+    Stream.iterate(0, &(&1 + 1))
+    |> Stream.flat_map(fn week ->
+      week_start = Date.add(week_anchor, 7 * interval * week)
+
+      weekdays
+      |> Enum.sort()
+      |> Enum.map(&Date.add(week_start, &1))
+    end)
+    |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
+    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
+    |> Enum.at(n - 1)
+  end
+
+  defp nth_occurrence({:monthly_by_day, interval, ordinal, weekday}, base, n) do
+    month_stream(base, interval)
+    |> Stream.map(fn {year, month} -> ordinal_weekday_date(year, month, ordinal, weekday) end)
+    |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
+    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
+    |> Enum.at(n - 1)
+  end
+
+  defp nth_occurrence({:monthly_by_date, interval, day}, base, n) do
+    month_stream(base, interval)
+    |> Stream.map(fn {year, month} -> Date.new(year, month, day) end)
+    # Months too short for the selected day have no occurrence at all
+    # (BYMONTHDAY=31 skips February and the 30-day months).
+    |> Stream.filter(&match?({:ok, _date}, &1))
+    |> Stream.map(fn {:ok, date} -> date end)
+    |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
+    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
+    |> Enum.at(n - 1)
+  end
+
+  defp nth_occurrence({:yearly, interval}, base, n) do
+    Stream.iterate(0, &(&1 + 1))
+    |> Stream.map(&shift_years(base, &1 * interval))
+    # A year without the base date (a Feb 29 base in a non-leap year) has
+    # no occurrence; the series continues at the next candidate year.
+    |> Stream.filter(& &1)
+    |> Stream.take_while(&(Date.compare(&1, @device_max) != :gt))
+    |> Enum.at(n - 1)
+  end
+
+  # The month grid every interval-th month from the base month, as
+  # {year, month} pairs — the anchor a monthly series counts from.
+  defp month_stream(base, interval) do
+    Stream.iterate({base.year, base.month}, fn {year, month} ->
+      total = year * 12 + (month - 1) + interval
+      {div(total, 12), rem(total, 12) + 1}
+    end)
+  end
+
+  defp shift_years(base, years) do
+    case Date.new(base.year + years, base.month, base.day) do
+      {:ok, date} -> date
+      {:error, :invalid_date} -> nil
+    end
+  end
+
+  # The date of the ordinal-th (1..4) or last (-1) weekday of a month.
+  # Every month is at least 28 days long, so the first through fourth
+  # weekday always exists; -1 counts from the month end per the EventKit
+  # weekNumber semantics.
+  defp ordinal_weekday_date(year, month, ordinal, weekday) when ordinal in 1..4 do
+    first = Date.new!(year, month, 1)
+    forward = rem(weekday - weekday_index(first) + 7, 7)
+    Date.add(first, forward + (ordinal - 1) * 7)
+  end
+
+  defp ordinal_weekday_date(year, month, -1, weekday) do
+    last_day = Date.days_in_month(Date.new!(year, month, 1))
+    last = Date.new!(year, month, last_day)
+    back = rem(weekday_index(last) - weekday + 7, 7)
+    Date.add(last, -back)
+  end
+
+  ## Field assembly
+
+  @spec to_fields(family(), boolean(), Date.t()) :: repeat_fields()
+  defp to_fields(family, forever?, repeat_end) do
+    {repeat_type, repeat_days, repeat_day, interval} = fields_of(family)
+
+    %{
+      repeat_type: repeat_type,
+      repeat_frequency: interval,
+      repeat_days: repeat_days,
+      repeat_day: repeat_day,
+      # The Date Book's week starts on Sunday (slot 0 of its own repeat
+      # bitmap); EventKit carries no configurable week start to map.
+      repeat_weekstart: 0,
+      repeat_forever: forever?,
+      repeat_end: repeat_end
+    }
+  end
+
+  defp fields_of({:daily, interval}),
+    do: {RepeatType.Daily.value(), zeroed_bitmap(), DayOfMonthType.FirstSun.value(), interval}
+
+  defp fields_of({:weekly, interval, weekdays}),
+    do: {RepeatType.Weekly.value(), bitmap(weekdays), DayOfMonthType.FirstSun.value(), interval}
+
+  defp fields_of({:monthly_by_day, interval, ordinal, weekday}),
+    do:
+      {RepeatType.MonthlyByDay.value(), zeroed_bitmap(), day_of_month_type(ordinal, weekday),
+       interval}
+
+  defp fields_of({:monthly_by_date, interval, day}),
+    do: {RepeatType.MonthlyByDate.value(), zeroed_bitmap(), day, interval}
+
+  defp fields_of({:yearly, interval}),
+    do: {RepeatType.Yearly.value(), zeroed_bitmap(), DayOfMonthType.FirstSun.value(), interval}
+
+  # The weekly bitmap: slot per weekday, Sunday first, 1 for a selected
+  # day — the exact shape the wire packs into the record's repeatDays
+  # byte (pilot-link writes each slot as a 0/1 flag).
+  defp bitmap(weekdays) do
+    Enum.map(0..6, fn slot -> if slot in weekdays, do: 1, else: 0 end)
+  end
+
+  defp zeroed_bitmap, do: [0, 0, 0, 0, 0, 0, 0]
+
+  # The DayOfMonthType layout is ordinal-slot major, weekday minor:
+  # FirstSun=1 .. FourthSat=28, LastSun=29 .. LastSat=35 (see the enum in
+  # PalmSync4Mac.Comms.Pidlp). The ordinal slots are First=0 through
+  # Fourth=3 and Last=4; the weekday slot is the Sun=0 bitmap index plus
+  # one.
+  defp day_of_month_type(-1, weekday), do: 4 * 7 + (weekday + 1)
+  defp day_of_month_type(ordinal, weekday), do: (ordinal - 1) * 7 + (weekday + 1)
+
+  ## Weekday helpers
+
+  # Date.day_of_week is ISO (Monday=1..Sunday=7); the Palm bitmap is
+  # Sunday-based, so Sunday (7) folds to slot 0.
+  defp weekday_index(date), do: rem(Date.day_of_week(date), 7)
+
+  defp sunday_start(date), do: Date.add(date, -weekday_index(date))
+
+  defp weekday_index_of_code(code), do: Enum.find_index(@weekday_codes, &(&1 == code))
+end
