@@ -1171,7 +1171,8 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
     defp create_deleted_event(title, opts \\ []) do
       CalendarEvent
-      |> Ash.Changeset.for_create(:create_or_update,
+      |> Ash.Changeset.for_create(
+        :create_or_update,
         Map.merge(
           %{
             source: "apple",
