@@ -215,6 +215,20 @@ struct E1Probe {
         }
         print("full access granted")
 
+        // EventKit gotcha (header-verified — EKEventStore.h, reset discussion):
+        // a store created before the access grant can hold a stale source list,
+        // because it "brings it back to its initial state" only on reset.
+        // Since this store object was created above, possibly before the TCC
+        // answer landed, reset it so the source list reflects what the store
+        // would return for a fresh, fully-authorized store.
+        print("authorizationStatus(for: .event) after request: "
+            + "\(EKEventStore.authorizationStatus(for: .event).rawValue)")
+        store.reset()
+        print("store.reset() called (stale-source-list remedy)")
+        print("sources visible after reset: "
+            + store.sources.map { "'\($0.title)' (type \($0.sourceType.rawValue))" }
+                  .joined(separator: ", "))
+
         // Step 2 — throwaway calendar on a LOCAL source only.
         print("=== STEP 2: create throwaway calendar on local source ===")
         guard let localSource = store.sources.first(where: { $0.sourceType == .local }) else {
