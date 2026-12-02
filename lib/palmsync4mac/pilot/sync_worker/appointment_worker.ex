@@ -23,11 +23,14 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   require Ash.Query
 
   alias PalmSync4Mac.Comms.Pidlp
+  alias PalmSync4Mac.Comms.Pidlp.CategorySlot
   alias PalmSync4Mac.Comms.Pidlp.DatebookAppointment
   alias PalmSync4Mac.Comms.Pidlp.PilotSysInfo
   alias PalmSync4Mac.Dlp.OpenDbMode
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
   alias PalmSync4Mac.Entity.SyncStatus.EkCalendarDatebookSyncStatus
+  alias PalmSync4Mac.Utils.Iso88591
+  alias PalmSync4Mac.Utils.TMTime
 
   # The device database law's one rule: Palm OS 5.2 and newer keep the
   # calendar in CalendarDB-PDat (the Garnet Calendar application's
@@ -194,18 +197,37 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
 
     case Pidlp.open_db(client_sd, 0, mode, db_name(device_kind)) do
       {:ok, _client_sd, db_handle} ->
-        summary =
-          write_all(calendar_events, client_sd, db_handle, palm_user_id, device_kind)
+        # The pinned per-sync flow: read the Date Book day frame and the
+        # device category list once each, run the write pass over both
+        # results, flush the batched category mutations once, then close.
+        ctx = conversion_ctx(device_kind, read_day_frame(client_sd))
 
-        Pidlp.close_db(client_sd, db_handle)
-        {:ok, summary}
+        case read_categories(client_sd, db_handle, calendar_events, palm_user_id) do
+          {:ok, categories} ->
+            {summary, categories} =
+              write_all(
+                calendar_events,
+                client_sd,
+                db_handle,
+                palm_user_id,
+                device_kind,
+                ctx,
+                categories
+              )
+
+            flush_categories(client_sd, db_handle, categories)
+            Pidlp.close_db(client_sd, db_handle)
+            {:ok, summary}
+
+          :unavailable ->
+            Pidlp.close_db(client_sd, db_handle)
+            {:ok, empty_summary()}
+        end
 
       {:error, _client_sd, _result, message} ->
         # Every pending event gets a failed join row so the next sync
         # retries them; nothing pending is lost either way.
-        Enum.each(calendar_events, fn {%CalendarEvent{} = event, _rec_id} ->
-          upsert_join_row(palm_user_id, event.id, 0, event.version, false)
-        end)
+        fail_all_pending(calendar_events, palm_user_id)
 
         if device_kind == :calendar do
           # The CalendarDB law: no fallback to DatebookDB. The Garnet
@@ -226,66 +248,280 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
     end
   end
 
-  # Every push candidate converts and writes; the summary collects the
-  # converter's collectable warnings and the per-event failure payloads
-  # (A3 plain maps: %{reason, headline, date}) for the caller's report.
-  defp write_all(calendar_events, client_sd, db_handle, palm_user_id, device_kind) do
-    ctx = conversion_ctx(device_kind)
-
-    results =
-      Enum.map(calendar_events, fn {event, rec_id} ->
-        convert_and_write(event, rec_id, client_sd, db_handle, palm_user_id, ctx, device_kind)
-      end)
-
-    %{
-      warnings:
-        results
-        |> Enum.filter(&match?({:ok, _}, &1))
-        |> Enum.flat_map(fn {:ok, warnings} -> warnings end),
-      failed: for({:error, payload} <- results, do: payload)
-    }
+  defp fail_all_pending(calendar_events, palm_user_id) do
+    Enum.each(calendar_events, fn {%CalendarEvent{} = event, _rec_id} ->
+      upsert_join_row(palm_user_id, event.id, 0, event.version, false)
+    end)
   end
 
-  # One push candidate: convert, then either write it and update the join
-  # row on the NIF result, or — when the converter stopped with a named
-  # error (a missing day frame, an unrepresentable recurrence, an
-  # out-of-range date) — log the payload and record the failure in the
-  # join row. rec_id stays 0 and the next sync retries; the failure
-  # clears by itself once the event or the device read is fixed.
-  defp convert_and_write(event, rec_id, client_sd, db_handle, palm_user_id, ctx, device_kind) do
-    case DatebookAppointment.from_calendar_event(event, rec_id, ctx) do
-      {:ok, datebook_appointment, warnings} ->
-        write_record_and_update_join(
-          {event, datebook_appointment},
-          client_sd,
-          db_handle,
-          palm_user_id,
-          device_kind
-        )
+  # The day-frame law: Day Start and Day End are read ONCE per sync from
+  # the Date Book preferences of the connected device. The NIF already
+  # folds every unusable shape (absent preference, the no-preference wire
+  # answer, an unexpected struct version, a transport error) into
+  # :missing / :error — both mean "no frame", and R2 forbids guessing
+  # one: the ctx carries nil hours and the converter's pre-tree gate
+  # then stops every all-day push candidate with :day_frame_unavailable
+  # (logged, join row rec_id 0, retried next sync). Timed events never
+  # consult the frame and are unaffected.
+  defp read_day_frame(client_sd) do
+    case Pidlp.read_datebook_prefs(client_sd) do
+      {:ok, _client_sd, day_start_hour, day_end_hour} ->
+        {day_start_hour, day_end_hour}
 
-        {:ok, warnings}
-
-      {:error, payload} ->
+      {:missing, _client_sd} ->
         Logger.warning(
-          "Not writing event #{inspect(payload.headline)} on #{payload.date}: " <>
-            inspect(payload.reason)
+          "No usable Date Book day frame on the device; all-day events are skipped this " <>
+            "sync and retried next sync. Timed events are unaffected."
         )
 
-        upsert_join_row(palm_user_id, event.id, 0, event.version, false)
-        {:error, %{reason: payload.reason, headline: payload.headline, date: payload.date}}
+        :unavailable
+
+      {:error, _client_sd, _result, message} ->
+        Logger.warning(
+          "Reading the Date Book day frame failed (#{message}); all-day events are skipped " <>
+            "this sync and retried next sync. Timed events are unaffected."
+        )
+
+        :unavailable
     end
   end
 
-  # The per-sync conversion context. The device kind comes from the
-  # rom_version split (Gate D-2) and drives the converter's note/location
-  # assembly. The day-frame hours stay nil in this task — reading them over
-  # the NIF surface is the next task — so the converter's R2 gate stops
-  # every all-day push candidate with :day_frame_unavailable (failed join
-  # row, retried next sync) until that lands; timed events convert and
-  # write normally meanwhile. That is the law-compliant interim: no
-  # factory-default frame would ever be guessed.
-  defp conversion_ctx(device_kind) do
+  defp conversion_ctx(device_kind, {day_start_hour, day_end_hour}) do
+    %{device_kind: device_kind, day_start_hour: day_start_hour, day_end_hour: day_end_hour}
+  end
+
+  defp conversion_ctx(device_kind, :unavailable) do
     %{device_kind: device_kind, day_start_hour: nil, day_end_hour: nil}
+  end
+
+  # The category list is the law's match table — every written record must
+  # carry the category matching its calendar's name. If the list cannot be
+  # read, no record can carry a truthful category: writing Unfiled instead
+  # would be PERMANENT (the join row marks the event synced, and no later
+  # sync re-categorizes an unchanged event). So the pass fails every
+  # pending join row — nothing written this round, everything retried next
+  # sync — the same shape as the DatebookDB open failure; no new error
+  # atom is invented for an unnamed transport fault.
+  defp read_categories(client_sd, db_handle, calendar_events, palm_user_id) do
+    case Pidlp.read_app_info(client_sd, db_handle) do
+      {:ok, _client_sd, slots, last_unique_id} ->
+        {:ok, %{slots: slots, last_unique_id: last_unique_id, dirty?: false, cache: %{}}}
+
+      {:error, _client_sd, _result, message} ->
+        Logger.error(
+          "Failed to read the device category block (#{message}); " <>
+            "failing all pending events so nothing is written with an untruthful category"
+        )
+
+        fail_all_pending(calendar_events, palm_user_id)
+        :unavailable
+    end
+  end
+
+  # Every push candidate converts, resolves its calendar's category, then
+  # writes; the summary collects the converter's collectable warnings plus
+  # the category lossy warnings and the per-event failure payloads (A3
+  # plain maps: %{reason, headline, date}). The category state threads
+  # through the reduce so the list mutations of the whole pass batch into
+  # ONE write-back. Per-event failures still land in their join rows
+  # (rec_id 0) — the summary is reporting, not the retry mechanism.
+  defp write_all(
+         calendar_events,
+         client_sd,
+         db_handle,
+         palm_user_id,
+         device_kind,
+         ctx,
+         categories
+       ) do
+    {results, categories} =
+      Enum.reduce(calendar_events, {[], categories}, fn {event, rec_id}, {results, categories} ->
+        case DatebookAppointment.from_calendar_event(event, rec_id, ctx) do
+          {:ok, appointment, warnings} ->
+            # The category resolves only for a record that will actually be
+            # written: a calendar whose every event fails conversion this
+            # sync leaves the device category block untouched.
+            {category, category_warnings, categories} = resolve_category(categories, event)
+            appointment = %{appointment | category: category}
+
+            write_record_and_update_join(
+              {event, appointment},
+              client_sd,
+              db_handle,
+              palm_user_id,
+              device_kind
+            )
+
+            {[{:ok, warnings ++ category_warnings} | results], categories}
+
+          {:error, payload} ->
+            Logger.warning(
+              "Not writing event #{inspect(payload.headline)} on #{payload.date}: " <>
+                inspect(payload.reason)
+            )
+
+            upsert_join_row(palm_user_id, event.id, 0, event.version, false)
+
+            {[
+               {:error, %{reason: payload.reason, headline: payload.headline, date: payload.date}}
+               | results
+             ], categories}
+        end
+      end)
+
+    summary = %{
+      warnings:
+        results
+        |> Enum.reverse()
+        |> Enum.filter(&match?({:ok, _}, &1))
+        |> Enum.flat_map(fn {:ok, warnings} -> warnings end),
+      failed:
+        results
+        |> Enum.reverse()
+        |> Enum.filter(&match?({:error, _}, &1))
+        |> Enum.map(fn {:error, payload} -> payload end)
+    }
+
+    {summary, categories}
+  end
+
+  # The Categories law, one calendar at a time. The Apple calendar name is
+  # written to the device as a category, so the global encoding law covers
+  # it: R5 lossy ISO-8859-1 substitution first — a substituted name
+  # collects the already-cataloged :lossy_substitution warning for the
+  # current event — then the 15-BYTE cut on the encoded name (the device
+  # slot holds 15 bytes plus its null, and the single-byte codepage makes
+  # the cut clean). Matching is byte-for-byte: no case folding, no
+  # trimming. Two Apple calendars whose names cut to the same 15 bytes
+  # share one Palm category — the cache turns the second lookup into a
+  # hit instead of a second creation.
+  defp resolve_category(categories, %CalendarEvent{} = event) do
+    {encoded, lossy?} = Iso88591.encode_lossy(event.calendar_name || "")
+    name = cut_15_bytes(encoded)
+
+    warnings =
+      if lossy? do
+        [%{flag: :lossy_substitution, headline: event.title || "", date: event_local_date(event)}]
+      else
+        []
+      end
+
+    {id, categories} = category_id_for(name, event, categories)
+    {id, warnings, categories}
+  end
+
+  defp category_id_for(name, event, %{cache: cache} = categories) do
+    matched = match_slot(categories.slots, name)
+    free = free_slot(categories.slots)
+
+    cond do
+      name == "" ->
+        # A calendar with no name cannot hold a category slot — an empty
+        # slot name is indistinguishable from a free slot on the device.
+        # Only reachable through port drift; Unfiled keeps the record
+        # truthful rather than corrupting the block.
+        Logger.warning(
+          "Calendar of #{inspect(event.title)} carries no name; writing the record as Unfiled"
+        )
+
+        {0, categories}
+
+      Map.has_key?(cache, name) ->
+        {Map.fetch!(cache, name), categories}
+
+      matched != nil ->
+        {matched.id, %{categories | cache: Map.put(cache, name, matched.id)}}
+
+      free != nil ->
+        # free_slot yields {existing, index}.
+        create_category(elem(free, 1), name, categories)
+
+      true ->
+        # The law's fallback: all 16 slots taken — write Unfiled and log
+        # a warning (a Logger warning per the law's letter, not a summary
+        # collectable).
+        Logger.warning(
+          "No free category slot for the calendar of #{inspect(event.title)} " <>
+            "(#{inspect(name)}); writing the record as Unfiled"
+        )
+
+        {0, categories}
+    end
+  end
+
+  # Byte-for-byte match over the occupied slots — an empty name holds no
+  # category, so empty slots never match.
+  defp match_slot(slots, name),
+    do: Enum.find(slots, fn slot -> slot.name != "" and slot.name == name end)
+
+  # The first free slot, never slot 0: "Unfiled" owns it by device
+  # convention and overwriting it would be catastrophic.
+  defp free_slot(slots) do
+    slots
+    |> Enum.with_index()
+    |> Enum.find(fn {slot, index} -> index > 0 and slot.name == "" end)
+  end
+
+  # Creating a category: the name goes into the first free slot, the
+  # slot's rename flag is set so the device knows the name changed, and
+  # the unique ID comes from the block's lastUniqueID bump — pi-appinfo.h
+  # documents the device's own IDs as 0..127 with 0 fixed to Unfiled, so
+  # the classic bump wraps 127 back to 1 (the same wrap pilot-link's
+  # category-creating tools use). The mutation is batched in memory; ONE
+  # write-back per sync carries the whole 16-slot list back, and the
+  # in-memory list and cache update immediately so a second event of the
+  # same calendar resolves to the same slot without a second creation.
+  defp create_category(index, name, %{slots: slots, last_unique_id: last_unique_id} = categories) do
+    id = next_unique_id(last_unique_id)
+    slot = %CategorySlot{name: name, id: id, renamed: true}
+
+    updated =
+      categories
+      |> Map.put(:slots, List.replace_at(slots, index, slot))
+      |> Map.put(:last_unique_id, id)
+      |> Map.put(:dirty?, true)
+      |> Map.update!(:cache, &Map.put(&1, name, id))
+
+    {id, updated}
+  end
+
+  defp next_unique_id(last_unique_id) when last_unique_id >= 127, do: 1
+  defp next_unique_id(last_unique_id), do: last_unique_id + 1
+
+  defp cut_15_bytes(name) when byte_size(name) > 15, do: binary_part(name, 0, 15)
+  defp cut_15_bytes(name), do: name
+
+  # ONE write-back per sync: the whole pass's in-memory mutations land in
+  # a single write_app_info call carrying the full 16-slot list and the
+  # bumped lastUniqueID (the NIF preserves the app-specific tail
+  # byte-for-byte and refuses short lists). An untouched block is never
+  # written. A failed write-back is logged loudly — records already carry
+  # their category ids and the next sync re-reads the real device state —
+  # a deep transport fault, not something this sync can repair.
+  defp flush_categories(_client_sd, _db_handle, %{dirty?: false}), do: :ok
+
+  defp flush_categories(client_sd, db_handle, categories) do
+    case Pidlp.write_app_info(client_sd, db_handle, categories.slots, categories.last_unique_id) do
+      {:ok, _client_sd, _result} ->
+        :ok
+
+      {:error, _client_sd, _result, message} ->
+        Logger.error(
+          "Failed to write the device category block back (#{message}); " <>
+            "created categories may be missing until the next sync"
+        )
+
+        :ok
+    end
+  end
+
+  # The summary payloads carry the event's Mac-local date — the same
+  # system-tz conversion the converter uses, never the raw UTC date.
+  defp event_local_date(%CalendarEvent{} = event) do
+    event.start_date
+    |> DateTime.to_unix()
+    |> TMTime.unix_to_tm()
+    |> then(&Date.new!(&1.tm_year + 1900, &1.tm_mon + 1, &1.tm_mday))
   end
 
   defp empty_summary, do: %{warnings: [], failed: []}

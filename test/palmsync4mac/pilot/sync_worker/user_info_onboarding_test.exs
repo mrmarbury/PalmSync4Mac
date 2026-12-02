@@ -24,6 +24,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.UserInfoOnboardingTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias PalmSync4Mac.Comms.Pidlp
+  alias PalmSync4Mac.Comms.Pidlp.CategorySlot
   alias PalmSync4Mac.Comms.Pidlp.PilotSysInfo
   alias PalmSync4Mac.Comms.Pidlp.PilotUser
   alias PalmSync4Mac.Entity.Device.PalmUser, as: PalmUserRow
@@ -63,6 +64,15 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.UserInfoOnboardingTest do
     successful_sync_date: 0,
     last_sync_date: 0
   }
+
+  # A clean 16-slot category block: slot 0 "Unfiled" with its fixed ID 0,
+  # every other slot free — the baseline the per-sync category read returns
+  # in tests, so a fixture calendar name resolves through the normal
+  # creation path.
+  defp empty_category_slots do
+    [%CategorySlot{name: "Unfiled", id: 0, renamed: false}] ++
+      List.duplicate(%CategorySlot{name: "", id: 0, renamed: false}, 15)
+  end
 
   defp start_device(initial \\ @blank_device) do
     {:ok, device} = Agent.start(fn -> initial end)
@@ -157,6 +167,19 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.UserInfoOnboardingTest do
 
       patch(Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
       patch(Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      # Baseline device surface for the per-sync reads the category and
+      # day-frame tasks wired in: no stored day frame (the fixture event is
+      # timed, so the R2 gate never fires) and a clean category block so
+      # the event's "Calendar" name resolves through the normal creation
+      # path instead of a real NIF call on the mock sd.
+      patch(Pidlp, :read_datebook_prefs, fn _sd -> {:missing, _sd} end)
+
+      patch(Pidlp, :read_app_info, fn _sd, _db ->
+        {:ok, _sd, empty_category_slots(), 3}
+      end)
+
+      patch(Pidlp, :write_app_info, fn _sd, _db, _slots, _last_unique_id -> {:ok, _sd, 0} end)
 
       patch(Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
         Agent.update(write_counter, &(&1 + 1))

@@ -99,7 +99,9 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
   # A device list with every slot taken: the no-free-slot fallback case.
   defp full_device_slots do
     names = ["Unfiled" | Enum.map(1..15, &"Filled #{&1}")]
-    Enum.with_index(names, 0) |> Enum.map(fn {name, id} -> %CategorySlot{name: name, id: id, renamed: false} end)
+
+    Enum.with_index(names, 0)
+    |> Enum.map(fn {name, id} -> %CategorySlot{name: name, id: id, renamed: false} end)
   end
 
   describe "list_unsynced_for_device/1" do
@@ -781,8 +783,10 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     test "an available day frame reaches the converter: the all-day record runs Day Start to Day End",
-         %{palm_user: palm_user} do
+         %{palm_user: palm_user, calendar_event: calendar_event} do
       test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
 
       {:ok, all_day_event} = create_all_day_event("Calendar")
 
@@ -903,6 +907,21 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       |> Ash.create()
     end
 
+    # Marks the shared-setup fixture event as already synced so the batch
+    # contains only this test's events — the write captures below then
+    # observe exactly the records under test.
+    defp mark_fixture_synced(palm_user_id, calendar_event) do
+      EkCalendarDatebookSyncStatus
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        palm_user_id: palm_user_id,
+        calendar_event_id: calendar_event.id,
+        rec_id: 5,
+        last_synced_version: calendar_event.version,
+        last_sync_success: true
+      })
+      |> Ash.create()
+    end
+
     defp patch_standard_writes(test_pid) do
       patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
 
@@ -915,9 +934,12 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     test "an existing category is matched byte-for-byte and its id rides the record", %{
-      palm_user: palm_user
+      palm_user: palm_user,
+      calendar_event: calendar_event
     } do
       test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
 
       {:ok, _event} = create_event_in_calendar("Work", "Matched Event")
 
@@ -942,9 +964,12 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     test "a new calendar creates its category once per sync, even for several events", %{
-      palm_user: palm_user
+      palm_user: palm_user,
+      calendar_event: calendar_event
     } do
       test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
 
       {:ok, _first} = create_event_in_calendar("Personal", "First Event")
       {:ok, _second} = create_event_in_calendar("Personal", "Second Event")
@@ -979,7 +1004,12 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       refute_received {:app_info, _, _}
     end
 
-    test "a full category list writes Unfiled and logs a warning", %{palm_user: palm_user} do
+    test "a full category list writes Unfiled and logs a warning", %{
+      palm_user: palm_user,
+      calendar_event: calendar_event
+    } do
+      mark_fixture_synced(palm_user.id, calendar_event)
+
       {:ok, _event} = create_event_in_calendar("Brand New", "Overflow Event")
 
       patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
@@ -1003,9 +1033,12 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     test "two calendar names that cut to the same 15 bytes share one category", %{
-      palm_user: palm_user
+      palm_user: palm_user,
+      calendar_event: calendar_event
     } do
       test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
 
       # Both names encode to more than 15 bytes and share their first 15.
       {:ok, _first} = create_event_in_calendar("Long Calendar Name Alpha", "Alpha Event")
@@ -1030,7 +1063,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert_received {:app_info, slots, _last}
       named = Enum.filter(slots, &(&1.name != "" and &1.name != "Unfiled"))
       assert length(named) == 1
-      assert hd(named).name == "Long Calendar Na"
+      assert hd(named).name == "Long Calendar N"
       refute_received {:app_info, _, _}
     end
 
@@ -1053,8 +1086,13 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       refute_received :app_info_read
     end
 
-    test "the category byte rides the CalendarDB write path too", %{palm_user: palm_user} do
+    test "the category byte rides the CalendarDB write path too", %{
+      palm_user: palm_user,
+      calendar_event: calendar_event
+    } do
       test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
 
       {:ok, _event} = create_event_in_calendar("Work", "Calendar Path Event")
 
@@ -1080,8 +1118,10 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     test "an unconvertible calendar name substitutes '?', warns, and uses the substituted slot name",
-         %{palm_user: palm_user} do
+         %{palm_user: palm_user, calendar_event: calendar_event} do
       test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
 
       {:ok, _event} = create_event_in_calendar("東京 Office", "Tokyo Event")
 

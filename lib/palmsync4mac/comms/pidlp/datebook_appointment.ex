@@ -14,6 +14,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
   alias PalmSync4Mac.EventKit.RecurrenceMapper
   alias PalmSync4Mac.Utils.AlarmPicker
+  alias PalmSync4Mac.Utils.Iso88591
   alias PalmSync4Mac.Utils.TMTime
 
   # The device's date word holds 1904 through 2031 (7 bits of year counted
@@ -482,30 +483,12 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
     |> Enum.join("\n")
   end
 
-  # R5: every written string is ISO-8859-1 — the device has no UTF-8. A
-  # character with no ISO-8859-1 form becomes '?', one per character: a
-  # mangled but visible event beats a missing one, and the collectable
-  # lossy warning makes the distortion findable. The old fallback —
-  # writing the unconverted string — was the R5 contract violation and is
-  # gone. The substitution re-encodes fragment by fragment, so the
-  # result is a valid ISO-8859-1 binary by construction.
+  # R5 lives in PalmSync4Mac.Utils.Iso88591 now: the same lossy
+  # substitution serves the event strings here and the calendar (category)
+  # names in the sync worker. The converter still reports the lossy flag so
+  # exactly one :lossy_substitution warning is collected per event.
   defp encoded(string) do
-    case Codepagex.from_string(string, :iso_8859_1) do
-      {:ok, binary} -> {binary, false}
-      {:error, _} -> {substitute_unconvertible(string), true}
-    end
-  end
-
-  defp substitute_unconvertible(string) do
-    string
-    |> String.codepoints()
-    |> Enum.map(fn char ->
-      case Codepagex.from_string(char, :iso_8859_1) do
-        {:ok, encoded} -> encoded
-        {:error, _} -> "?"
-      end
-    end)
-    |> IO.iodata_to_binary()
+    Iso88591.encode_lossy(string)
   end
 
   # The Date Book application's own record layer enforces maxDescLen = 255
