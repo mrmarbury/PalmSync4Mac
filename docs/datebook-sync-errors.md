@@ -19,6 +19,44 @@ warning flag documents it here in the same commit.
 
 ## Errors
 
+### `:date_out_of_device_range`
+
+**What happened:** The event was skipped. Nothing was written to the Palm,
+the failed entry is recorded, and the next sync retries — the event syncs
+as soon as its dates fit the device.
+
+**Why it appears:** The Palm stores a date as a small counter that only
+covers **1904 through 2031**. The event's start — or the end of the span
+the sync would have to write for it — falls outside that window. Events
+starting in 2032 or later, or a multi-day event whose last day lands
+after the end of 2031, are the typical cases; events before 1904 can only
+come from imported calendar files.
+
+**How to fix it:** Open the event in Apple Calendar and move it inside the
+1904–2031 window, or delete it if it is not meant to sync. A long-running
+series that simply runs past 2031 is better expressed with a repeat rule
+than with far-future single events — repeat ends are clamped to the
+device's last day (see `:count_clamped` / `:repeat_end_clamped` below)
+instead of failing.
+
+### `:day_frame_unavailable`
+
+**What happened:** The event was skipped. Nothing was written to the Palm,
+the failed entry is recorded, and the next sync retries automatically.
+
+**Why it appears:** The event is an all-day event. All-day records are
+written as timed records from the device's own "Day Start" and "Day End"
+hours, and the sync could not read those hours from the Date Book
+preferences of the connected device — the preference read failed or the
+device reported none. The sync refuses to guess a frame, because a guessed
+one would place every all-day record at wrong hours with no way to spot
+the distortion afterwards. Timed events are not affected.
+
+**How to fix it:** On the Palm, open the Date Book (or Calendar)
+application once — this creates the preferences the sync reads — set the
+Day Start and Day End hours, and sync again. If it persists, the device's
+preference storage may be damaged; a re-onboarding usually restores it.
+
 ### `:unsupported_recurrence_rule`
 
 **What happened:** The event was skipped. Nothing was written to the Palm,
@@ -67,6 +105,25 @@ UI — that guarantees a single, well-formed rule.
 ---
 
 ## Warnings
+
+### `:lossy_substitution`
+
+**What happened:** The event synced, but some characters in its text could
+not be shown on the device: every character that has no form in the
+device's Latin-1 (ISO-8859-1) character set was replaced with a `?`.
+
+**Why it appears:** The Palm's text encoding covers Western European
+languages only. Characters outside that set — Cyrillic, CJK (Chinese,
+Japanese, Korean), emoji, and various symbols — have no byte the device
+can display. The sync substitutes rather than skips: a mangled but visible
+event beats a missing one, and this warning is what makes the distortion
+findable.
+
+**How to fix it:** If the substituted characters matter to you, reword the
+event's title or note in Apple Calendar to use characters your device can
+display (plain Latin letters, common Western accents). Otherwise, accept
+the `?` placeholders on the device — the full text always remains intact
+in Apple Calendar.
 
 ### `:count_clamped`
 

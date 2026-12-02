@@ -124,11 +124,9 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
 
     case Pidlp.open_db(client_sd, 0, mode, "DatebookDB") do
       {:ok, _client_sd, db_handle} ->
-        calendar_events
-        |> Enum.map(fn {event, rec_id} ->
-          DatebookAppointment.from_calendar_event(event, rec_id)
+        Enum.each(calendar_events, fn {event, rec_id} ->
+          write_event(event, rec_id, client_sd, db_handle, palm_user_id)
         end)
-        |> Enum.each(&write_record_and_update_join(&1, client_sd, db_handle, palm_user_id))
 
         Pidlp.close_db(client_sd, db_handle)
 
@@ -141,6 +139,44 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
           upsert_join_row(palm_user_id, event.id, 0, event.version, false)
         end)
     end
+  end
+
+  # One push candidate: convert, then either write it and update the join
+  # row on the NIF result, or — when the converter stopped with a named
+  # error (a missing day frame, an unrepresentable recurrence, an
+  # out-of-range date) — log the payload and record the failure in the
+  # join row. rec_id stays 0 and the next sync retries; the failure
+  # clears by itself once the event or the device read is fixed.
+  defp write_event(event, rec_id, client_sd, db_handle, palm_user_id) do
+    case DatebookAppointment.from_calendar_event(event, rec_id, conversion_ctx()) do
+      {:ok, datebook_appointment, _warnings} ->
+        write_record_and_update_join(
+          {event, datebook_appointment},
+          client_sd,
+          db_handle,
+          palm_user_id
+        )
+
+      {:error, payload} ->
+        Logger.warning(
+          "Not writing event #{inspect(payload.headline)} on #{payload.date}: " <>
+            inspect(payload.reason)
+        )
+
+        upsert_join_row(palm_user_id, event.id, 0, event.version, false)
+    end
+  end
+
+  # Placeholder conversion context — replaced by the worker task, which
+  # reads the Date Book day frame over the NIF surface and picks the
+  # device kind from the rom_version split. Until that lands, nil
+  # day-frame hours make the converter refuse all-day events with
+  # :day_frame_unavailable (engineer decision R2: no factory-default
+  # fallback — a clean skip beats a guessed frame; the failed join row
+  # keeps rec_id 0 and the next sync retries), while timed events
+  # convert normally.
+  defp conversion_ctx do
+    %{device_kind: :calendar, day_start_hour: nil, day_end_hour: nil}
   end
 
   # Each write attempt creates or updates a join row to track sync status
