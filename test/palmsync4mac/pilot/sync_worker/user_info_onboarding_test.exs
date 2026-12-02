@@ -173,13 +173,13 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.UserInfoOnboardingTest do
       # timed, so the R2 gate never fires) and a clean category block so
       # the event's "Calendar" name resolves through the normal creation
       # path instead of a real NIF call on the mock sd.
-      patch(Pidlp, :read_datebook_prefs, fn _sd -> {:missing, _sd} end)
+      patch(Pidlp, :read_datebook_prefs, fn _sd -> {:missing, 42} end)
 
       patch(Pidlp, :read_app_info, fn _sd, _db ->
         {:ok, _sd, empty_category_slots(), 3}
       end)
 
-      patch(Pidlp, :write_app_info, fn _sd, _db, _slots, _last_unique_id -> {:ok, _sd, 0} end)
+      patch(Pidlp, :write_app_info, fn _sd, _db, _slots, _last_unique_id -> {:ok, 42, 0} end)
 
       patch(Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
         Agent.update(write_counter, &(&1 + 1))

@@ -11,6 +11,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
   alias PalmSync4Mac.Comms.Pidlp.CategorySlot
   alias PalmSync4Mac.Comms.Pidlp.PilotSysInfo
+  alias PalmSync4Mac.Comms.Pidlp.TM
   alias PalmSync4Mac.Entity.Device.PalmUser
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
   alias PalmSync4Mac.Entity.SyncStatus.EkCalendarDatebookSyncStatus
@@ -53,14 +54,14 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     # by device convention, the other 15 slots free — so the fixture
     # events' "Calendar" name creates into the first free slot. Tests
     # that care about a specific frame or list patch their own.
-    patch(PalmSync4Mac.Comms.Pidlp, :read_datebook_prefs, fn _sd -> {:missing, _sd} end)
+    patch(PalmSync4Mac.Comms.Pidlp, :read_datebook_prefs, fn _sd -> {:missing, 42} end)
 
     patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
       {:ok, _sd, empty_device_slots(), 3}
     end)
 
     patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, _slots, _last_unique_id ->
-      {:ok, _sd, 0}
+      {:ok, 42, 0}
     end)
 
     on_exit(fn ->
@@ -949,7 +950,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, _slots, _last ->
         send(test_pid, :app_info_written)
-        {:ok, _sd, 0}
+        {:ok, 42, 0}
       end)
 
       patch_standard_writes(test_pid)
@@ -978,7 +979,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       # patch: exactly one call carrying the mutated 16-slot list.
       patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
         send(test_pid, {:app_info, slots, last_unique_id})
-        {:ok, _sd, 0}
+        {:ok, 42, 0}
       end)
 
       patch_standard_writes(test_pid)
@@ -1046,7 +1047,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
         send(test_pid, {:app_info, slots, last_unique_id})
-        {:ok, _sd, 0}
+        {:ok, 42, 0}
       end)
 
       patch_standard_writes(test_pid)
@@ -1127,7 +1128,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
         send(test_pid, {:app_info, slots, last_unique_id})
-        {:ok, _sd, 0}
+        {:ok, 42, 0}
       end)
 
       patch_standard_writes(test_pid)
@@ -1147,6 +1148,360 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       assert_received {:write, apt}
       assert apt.category == created.id
+    end
+  end
+
+  describe "sync_to_palm/2 — the deletion pass" do
+    setup do
+      patch(PalmSync4Mac.Utils.TMTime, :system_tz, fn -> "UTC" end)
+      :ok
+    end
+
+    defp seed_join_row(palm_user_id, event, rec_id) do
+      EkCalendarDatebookSyncStatus
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        palm_user_id: palm_user_id,
+        calendar_event_id: event.id,
+        rec_id: rec_id,
+        last_synced_version: event.version,
+        last_sync_success: true
+      })
+      |> Ash.create()
+    end
+
+    defp create_deleted_event(title, opts \\ []) do
+      CalendarEvent
+      |> Ash.Changeset.for_create(:create_or_update,
+        Map.merge(
+          %{
+            source: "apple",
+            title: title,
+            start_date: ~U[2030-06-01 10:00:00Z],
+            end_date: ~U[2030-06-01 11:00:00Z],
+            last_modified: DateTime.utc_now(),
+            calendar_name: "Calendar",
+            apple_event_id: "deleted-#{System.unique_integer()}",
+            deleted: true
+          },
+          Map.new(opts)
+        )
+      )
+      |> Ash.create()
+    end
+
+    defp patch_device_calls(test_pid) do
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :delete_record, fn _sd, _db, rec_id ->
+        send(test_pid, {:delete, rec_id})
+        {:ok, 42, 0}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
+        send(test_pid, {:write, apt})
+        # An in-place rewrite returns the same record id it was given.
+        {:ok, 42, 100, apt.rec_id}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+    end
+
+    test "a deleted event with a join row gets its device record deleted and the join row destroyed",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+      {:ok, deleted_event} = create_deleted_event("Cancelled Gig")
+      seed_join_row(palm_user.id, deleted_event, 123)
+
+      patch_device_calls(test_pid)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:delete, 123}
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == deleted_event.id)) == nil
+    end
+
+    test "the device answering record not found is a success: the join row is destroyed and a warning logged",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      mark_fixture_synced(palm_user.id, calendar_event)
+      {:ok, deleted_event} = create_deleted_event("Vanished Gig")
+      seed_join_row(palm_user.id, deleted_event, 77)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :delete_record, fn _sd, _db, _rec_id ->
+        {:not_found, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{failed: []}} =
+                   AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+        end)
+
+      # The law demands BOTH: the not-found answer removes the join row
+      # like a success, AND the warning is logged — the missing record can
+      # mean a device reset or an on-device edit, and the log is the only
+      # trace that distinguishes those from a clean delete.
+      assert log =~ "record not found"
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == deleted_event.id)) == nil
+    end
+
+    test "a failed delete keeps the join row and the next sync retries it",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+      {:ok, deleted_event} = create_deleted_event("Stubborn Gig")
+      seed_join_row(palm_user.id, deleted_event, 55)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :delete_record, fn _sd, _db, _rec_id ->
+        {:error, 42, -1, "dlp delete failed"}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      # First sync: the delete fails — the join row must survive so the
+      # next sync finds the pair again.
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      kept = Enum.find(rows, &(&1.calendar_event_id == deleted_event.id))
+      assert kept.rec_id == 55
+
+      # Second sync with a working device: the retry deletes the record.
+      patch(PalmSync4Mac.Comms.Pidlp, :delete_record, fn _sd, _db, rec_id ->
+        send(test_pid, {:delete, rec_id})
+        {:ok, 42, 0}
+      end)
+
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:delete, 55}
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == deleted_event.id)) == nil
+    end
+
+    test "a deleted event whose join row holds rec_id 0 gets its join row cleaned with no device call",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+      {:ok, deleted_event} = create_deleted_event("Never Written")
+      seed_join_row(palm_user.id, deleted_event, 0)
+
+      patch_device_calls(test_pid)
+
+      assert {:ok, %{failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      # rec_id 0 means no device record ever existed: no delete call, the
+      # join row simply goes.
+      refute_received {:delete, _rec_id}
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == deleted_event.id)) == nil
+    end
+
+    test "a past deleted event still gets its device record deleted — the deletion pass ignores the sync window",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+
+      {:ok, past_deleted} =
+        create_deleted_event("Long Past Gig",
+          start_date: ~U[2026-01-01 10:00:00Z],
+          end_date: ~U[2026-01-01 11:00:00Z]
+        )
+
+      seed_join_row(palm_user.id, past_deleted, 66)
+
+      patch_device_calls(test_pid)
+
+      # sync_expired is false: the write window would exclude this event,
+      # but the deletion law has no date qualifier — a past deleted event
+      # must not leave an orphaned device record.
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:delete, 66}
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == past_deleted.id)) == nil
+    end
+
+    test "the deletion pass runs even when nothing needs writing", %{
+      palm_user: palm_user,
+      calendar_event: calendar_event
+    } do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+      {:ok, deleted_event} = create_deleted_event("Only A Deletion")
+      seed_join_row(palm_user.id, deleted_event, 88)
+
+      patch_device_calls(test_pid)
+
+      # No unsynced write candidates at all — only the pending deletion.
+      # The sync must still open the database and run the deletion pass
+      # instead of taking the empty-batch shortcut.
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:delete, 88}
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == deleted_event.id)) == nil
+    end
+
+    test "deleting a recurring series deletes its one device record exactly once and never re-writes it",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+
+      daily_rule = %{
+        "frequency" => "daily",
+        "interval" => 1,
+        "days_of_the_week" => [],
+        "days_of_the_month" => [],
+        "days_of_the_year" => [],
+        "weeks_of_the_year" => [],
+        "months" => [],
+        "set_positions" => [],
+        "count" => nil,
+        "until" => nil
+      }
+
+      {:ok, series} =
+        CalendarEvent
+        |> Ash.Changeset.for_create(:create_or_update, %{
+          source: "apple",
+          title: "Weekly Standup Series",
+          start_date: ~U[2030-06-01 10:00:00Z],
+          end_date: ~U[2030-06-01 11:00:00Z],
+          last_modified: DateTime.utc_now(),
+          calendar_name: "Calendar",
+          apple_event_id: "series-delete-#{System.unique_integer()}",
+          recurrence_rule: daily_rule,
+          exception_dates: []
+        })
+        |> Ash.create()
+
+      seed_join_row(palm_user.id, series, 123)
+
+      # The user deletes the whole series in Apple Calendar: the event row
+      # turns deleted (nothing else changes).
+      CalendarEvent
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        source: "apple",
+        title: "Weekly Standup Series",
+        start_date: ~U[2030-06-01 10:00:00Z],
+        end_date: ~U[2030-06-01 11:00:00Z],
+        last_modified: DateTime.utc_now(),
+        calendar_name: "Calendar",
+        apple_event_id: series.apple_event_id,
+        recurrence_rule: daily_rule,
+        exception_dates: [],
+        deleted: true
+      })
+      |> Ash.create()
+
+      patch_device_calls(test_pid)
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      # A recurring series is ONE device record: deleted exactly once,
+      # never handed to the write path (the never-push law), and the join
+      # row goes with it.
+      assert_received {:delete, 123}
+      refute_received {:delete, _other}
+      refute_received {:write, _apt}
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == series.id)) == nil
+    end
+
+    test "deleting one occurrence of a series re-writes the record in place under its rec_id with the exception date",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+
+      daily_rule = %{
+        "frequency" => "daily",
+        "interval" => 1,
+        "days_of_the_week" => [],
+        "days_of_the_month" => [],
+        "days_of_the_year" => [],
+        "weeks_of_the_year" => [],
+        "months" => [],
+        "set_positions" => [],
+        "count" => nil,
+        "until" => nil
+      }
+
+      {:ok, series} =
+        CalendarEvent
+        |> Ash.Changeset.for_create(:create_or_update, %{
+          source: "apple",
+          title: "Daily Standup Series",
+          start_date: ~U[2030-06-01 10:00:00Z],
+          end_date: ~U[2030-06-01 11:00:00Z],
+          last_modified: DateTime.utc_now(),
+          calendar_name: "Calendar",
+          apple_event_id: "series-occurrence-#{System.unique_integer()}",
+          recurrence_rule: daily_rule,
+          exception_dates: []
+        })
+        |> Ash.create()
+
+      seed_join_row(palm_user.id, series, 123)
+
+      # The user deletes ONE occurrence: Apple does not delete the event —
+      # it updates the series with a new exception date, which bumps the
+      # version. The sync must re-write the SAME device record under its
+      # existing rec_id, now carrying the occurrence in the exception list.
+      CalendarEvent
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        source: "apple",
+        title: "Daily Standup Series",
+        start_date: ~U[2030-06-01 10:00:00Z],
+        end_date: ~U[2030-06-01 11:00:00Z],
+        last_modified: DateTime.utc_now(),
+        calendar_name: "Calendar",
+        apple_event_id: series.apple_event_id,
+        recurrence_rule: daily_rule,
+        exception_dates: [~D[2030-06-02]]
+      })
+      |> Ash.create()
+
+      patch_device_calls(test_pid)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:write, apt}
+      assert apt.rec_id == 123
+      assert [%TM{tm_mday: 2, tm_mon: 5, tm_year: 130}] = apt.exceptions_actual
+      refute_received {:delete, _rec_id}
+
+      # The join row survives the in-place rewrite and keeps the rec_id.
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      row = Enum.find(rows, &(&1.calendar_event_id == series.id))
+      assert row.rec_id == 123
+      assert row.last_sync_success == true
     end
   end
 end
