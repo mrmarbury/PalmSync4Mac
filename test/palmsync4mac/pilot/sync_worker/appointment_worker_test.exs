@@ -254,6 +254,67 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert failed.last_sync_success == false
     end
 
+    test "a converter :unsupported_recurrence_rule creates a failed join row, the writeable events still sync", %{
+      palm_user: palm_user,
+      calendar_event: calendar_event
+    } do
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name ->
+        {:ok, 42, 1}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
+        {:ok, 42, 100, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      # A multi-rule event: the converter stops it with the named error
+      # (amended branch 1.2 — a second recurrence rule has no device
+      # representation), the worker records the failure in the join row
+      # (rec_id 0, retried next sync), and the plain fixture event in the
+      # same batch still writes and gets its rec_id.
+      {:ok, multi_rule_event} =
+        CalendarEvent
+        |> Ash.Changeset.for_create(:create_or_update, %{
+          source: "apple",
+          title: "Multi Rule #{System.unique_integer()}",
+          start_date: DateTime.utc_now(),
+          end_date: DateTime.add(DateTime.utc_now(), 3600, :second),
+          last_modified: DateTime.utc_now(),
+          calendar_name: "Calendar",
+          apple_event_id: "multi-rule-#{System.unique_integer()}",
+          recurrence_rule: %{
+            "frequency" => "daily",
+            "interval" => 1,
+            "days_of_the_week" => [],
+            "days_of_the_month" => [],
+            "days_of_the_year" => [],
+            "weeks_of_the_year" => [],
+            "months" => [],
+            "set_positions" => [],
+            "count" => nil,
+            "until" => nil
+          },
+          multi_recurrence_rule: true
+        })
+        |> Ash.create()
+
+      result = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+      assert result == :ok
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+
+      failed =
+        Enum.find(rows, &(&1.calendar_event_id == multi_rule_event.id))
+
+      assert failed.rec_id == 0
+      assert failed.last_sync_success == false
+
+      written = Enum.find(rows, &(&1.calendar_event_id == calendar_event.id))
+      assert written.rec_id == 42
+      assert written.last_sync_success == true
+    end
+
     test "returns :ok when no unsynced events exist", %{
       palm_user: palm_user,
       calendar_event: calendar_event
