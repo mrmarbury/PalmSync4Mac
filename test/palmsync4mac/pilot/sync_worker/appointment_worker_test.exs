@@ -9,6 +9,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
   import ExUnit.CaptureLog
 
+  alias PalmSync4Mac.Comms.Pidlp.CategorySlot
   alias PalmSync4Mac.Comms.Pidlp.PilotSysInfo
   alias PalmSync4Mac.Entity.Device.PalmUser
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
@@ -46,6 +47,22 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     {:ok, pid} = AppointmentWorker.start_link(%AppointmentWorker{client_sd: 42})
     Ecto.Adapters.SQL.Sandbox.allow(PalmSync4Mac.Repo, self(), pid)
 
+    # Baseline device surface for the per-sync reads this task wires in:
+    # no stored day frame (the fixture events are timed, so the R2 gate
+    # never fires for them) and a clean category block — slot 0 "Unfiled"
+    # by device convention, the other 15 slots free — so the fixture
+    # events' "Calendar" name creates into the first free slot. Tests
+    # that care about a specific frame or list patch their own.
+    patch(PalmSync4Mac.Comms.Pidlp, :read_datebook_prefs, fn _sd -> {:missing, _sd} end)
+
+    patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
+      {:ok, _sd, empty_device_slots(), 3}
+    end)
+
+    patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, _slots, _last_unique_id ->
+      {:ok, _sd, 0}
+    end)
+
     on_exit(fn ->
       try do
         case Process.whereis(AppointmentWorker) do
@@ -58,6 +75,31 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end)
 
     {:ok, palm_user: palm_user, calendar_event: calendar_event}
+  end
+
+  # A clean 16-slot category block: slot 0 is "Unfiled" with its fixed ID 0
+  # (device convention), every other slot empty. last_unique_id 3 is what
+  # a real device that has seen a few categories reports.
+  defp empty_device_slots do
+    [%CategorySlot{name: "Unfiled", id: 0, renamed: false}] ++
+      List.duplicate(%CategorySlot{name: "", id: 0, renamed: false}, 15)
+  end
+
+  # A device list holding the given names in slots 1..n (slot 0 stays
+  # Unfiled). IDs run 1..n so a fixture name can be matched to a known id.
+  defp device_slots_with(names) do
+    named =
+      names
+      |> Enum.with_index(1)
+      |> Enum.map(fn {name, id} -> %CategorySlot{name: name, id: id, renamed: false} end)
+
+    named ++ List.duplicate(%CategorySlot{name: "", id: 0, renamed: false}, 15 - length(named))
+  end
+
+  # A device list with every slot taken: the no-free-slot fallback case.
+  defp full_device_slots do
+    names = ["Unfiled" | Enum.map(1..15, &"Filled #{&1}")]
+    Enum.with_index(names, 0) |> Enum.map(fn {name, id} -> %CategorySlot{name: name, id: id, renamed: false} end)
   end
 
   describe "list_unsynced_for_device/1" do
@@ -694,6 +736,377 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
                _ ->
                  false
              end)
+    end
+  end
+
+  describe "sync_to_palm/2 — the day frame read" do
+    # All-day events are the only consumers of the day frame, so these
+    # fixtures pin the Mac-local conversion by fixing UTC instants under
+    # the UTC zone.
+    setup do
+      patch(PalmSync4Mac.Utils.TMTime, :system_tz, fn -> "UTC" end)
+      :ok
+    end
+
+    defp create_all_day_event(calendar_name) do
+      CalendarEvent
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        source: "apple",
+        title: "All Day #{System.unique_integer()}",
+        start_date: ~U[2030-06-01 00:00:00Z],
+        end_date: ~U[2030-06-02 00:00:00Z],
+        last_modified: DateTime.utc_now(),
+        calendar_name: calendar_name,
+        apple_event_id: "all-day-#{System.unique_integer()}",
+        is_all_day: true
+      })
+      |> Ash.create()
+    end
+
+    test "the Date Book day frame is read exactly once per sync", %{palm_user: palm_user} do
+      test_pid = self()
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_datebook_prefs, fn sd ->
+        send(test_pid, :prefs_read)
+        {:ok, sd, 9, 18}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received :prefs_read
+      refute_received :prefs_read
+    end
+
+    test "an available day frame reaches the converter: the all-day record runs Day Start to Day End",
+         %{palm_user: palm_user} do
+      test_pid = self()
+
+      {:ok, all_day_event} = create_all_day_event("Calendar")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_datebook_prefs, fn sd -> {:ok, sd, 9, 18} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
+        send(test_pid, {:write, apt})
+        {:ok, 42, 100, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:write, apt}
+      assert apt.begin.tm_hour == 9
+      assert apt.begin.tm_min == 0
+      assert apt.begin.tm_mday == 1
+      assert apt.end.tm_hour == 18
+      assert apt.end.tm_min == 0
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      row = Enum.find(rows, &(&1.calendar_event_id == all_day_event.id))
+      assert row.rec_id == 42
+      assert row.last_sync_success == true
+    end
+
+    test "a missing day frame stops the all-day candidate while the timed candidate in the same sync still writes",
+         %{palm_user: palm_user, calendar_event: calendar_event} do
+      {:ok, all_day_event} = create_all_day_event("Calendar")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
+        send(self(), {:write, apt})
+        {:ok, 42, 100, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{warnings: [], failed: failed}} =
+                   AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+          assert Enum.any?(failed, fn
+                   %{
+                     reason: :day_frame_unavailable,
+                     headline: "All Day " <> _,
+                     date: ~D[2030-06-01]
+                   } ->
+                     true
+
+                   _ ->
+                     false
+                 end)
+        end)
+
+      assert log =~ "day frame"
+
+      # The timed candidate in the same batch is unaffected by the frame.
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      timed = Enum.find(rows, &(&1.calendar_event_id == calendar_event.id))
+      assert timed.rec_id == 42
+      assert timed.last_sync_success == true
+
+      # The stopped all-day candidate keeps rec_id 0 for the next sync.
+      stopped = Enum.find(rows, &(&1.calendar_event_id == all_day_event.id))
+      assert stopped.rec_id == 0
+      assert stopped.last_sync_success == false
+    end
+
+    test "a failed day-frame read has the same shape as a missing one", %{palm_user: palm_user} do
+      test_pid = self()
+
+      {:ok, _all_day_event} = create_all_day_event("Calendar")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_datebook_prefs, fn sd ->
+        send(test_pid, :prefs_read)
+        {:error, sd, -1, "dlp read failed"}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      assert {:ok, %{failed: failed}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received :prefs_read
+
+      assert Enum.any?(failed, fn
+               %{reason: :day_frame_unavailable, headline: "All Day " <> _} -> true
+               _ -> false
+             end)
+    end
+  end
+
+  describe "sync_to_palm/2 — categories" do
+    setup do
+      patch(PalmSync4Mac.Utils.TMTime, :system_tz, fn -> "UTC" end)
+      :ok
+    end
+
+    defp create_event_in_calendar(calendar_name, title) do
+      CalendarEvent
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        source: "apple",
+        title: title,
+        start_date: ~U[2030-06-01 10:00:00Z],
+        end_date: ~U[2030-06-01 11:00:00Z],
+        last_modified: DateTime.utc_now(),
+        calendar_name: calendar_name,
+        apple_event_id: "cat-#{System.unique_integer()}"
+      })
+      |> Ash.create()
+    end
+
+    defp patch_standard_writes(test_pid) do
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, apt ->
+        send(test_pid, {:write, apt})
+        {:ok, 42, 100, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+    end
+
+    test "an existing category is matched byte-for-byte and its id rides the record", %{
+      palm_user: palm_user
+    } do
+      test_pid = self()
+
+      {:ok, _event} = create_event_in_calendar("Work", "Matched Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
+        {:ok, _sd, device_slots_with(["Work"]), 7}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, _slots, _last ->
+        send(test_pid, :app_info_written)
+        {:ok, _sd, 0}
+      end)
+
+      patch_standard_writes(test_pid)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:write, apt}
+      assert apt.category == 1
+      # The name matched an existing slot: the category block is untouched.
+      refute_received :app_info_written
+    end
+
+    test "a new calendar creates its category once per sync, even for several events", %{
+      palm_user: palm_user
+    } do
+      test_pid = self()
+
+      {:ok, _first} = create_event_in_calendar("Personal", "First Event")
+      {:ok, _second} = create_event_in_calendar("Personal", "Second Event")
+
+      # The batched write-back is asserted through the write_app_info
+      # patch: exactly one call carrying the mutated 16-slot list.
+      patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
+        send(test_pid, {:app_info, slots, last_unique_id})
+        {:ok, _sd, 0}
+      end)
+
+      patch_standard_writes(test_pid)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      # Both records carry the same freshly created category id.
+      assert_received {:write, first_apt}
+      assert_received {:write, second_apt}
+      assert first_apt.category == second_apt.category
+      assert first_apt.category > 0
+
+      # The category block is written back exactly once, with the new
+      # slot in place (renamed flag set, unique id bumped from 3),
+      # slot 0 untouched.
+      assert_received {:app_info, slots, last_unique_id}
+      personal = Enum.find(slots, &(&1.name == "Personal"))
+      assert personal.id == 4
+      assert personal.renamed == true
+      assert last_unique_id == 4
+      assert Enum.at(slots, 0).name == "Unfiled"
+      refute_received {:app_info, _, _}
+    end
+
+    test "a full category list writes Unfiled and logs a warning", %{palm_user: palm_user} do
+      {:ok, _event} = create_event_in_calendar("Brand New", "Overflow Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
+        {:ok, _sd, full_device_slots(), 127}
+      end)
+
+      patch_standard_writes(self())
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{warnings: [], failed: []}} =
+                   AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+        end)
+
+      assert_received {:write, apt}
+      assert apt.category == 0
+
+      # The no-free-slot fallback stays a Logger warning per the law's
+      # letter — it is not a summary collectable.
+      assert log =~ "Unfiled"
+    end
+
+    test "two calendar names that cut to the same 15 bytes share one category", %{
+      palm_user: palm_user
+    } do
+      test_pid = self()
+
+      # Both names encode to more than 15 bytes and share their first 15.
+      {:ok, _first} = create_event_in_calendar("Long Calendar Name Alpha", "Alpha Event")
+      {:ok, _second} = create_event_in_calendar("Long Calendar Name Beta", "Beta Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
+        send(test_pid, {:app_info, slots, last_unique_id})
+        {:ok, _sd, 0}
+      end)
+
+      patch_standard_writes(test_pid)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:write, first_apt}
+      assert_received {:write, second_apt}
+
+      # One shared category, one creation, one write-back — the cut name
+      # on the device is the shared 15-byte prefix.
+      assert first_apt.category == second_apt.category
+      assert_received {:app_info, slots, _last}
+      named = Enum.filter(slots, &(&1.name != "" and &1.name != "Unfiled"))
+      assert length(named) == 1
+      assert hd(named).name == "Long Calendar Na"
+      refute_received {:app_info, _, _}
+    end
+
+    test "the category list is read exactly once per sync", %{palm_user: palm_user} do
+      test_pid = self()
+
+      {:ok, _first} = create_event_in_calendar("Once Only", "First Event")
+      {:ok, _second} = create_event_in_calendar("Once Only", "Second Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
+        send(test_pid, :app_info_read)
+        {:ok, _sd, empty_device_slots(), 3}
+      end)
+
+      patch_standard_writes(test_pid)
+
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received :app_info_read
+      refute_received :app_info_read
+    end
+
+    test "the category byte rides the CalendarDB write path too", %{palm_user: palm_user} do
+      test_pid = self()
+
+      {:ok, _event} = create_event_in_calendar("Work", "Calendar Path Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
+        {:ok, _sd, device_slots_with(["Work"]), 7}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name -> {:ok, 42, 1} end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_calendar_record, fn _sd, _db, apt ->
+        send(test_pid, {:write, apt})
+        {:ok, 42, 100, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      sys_info = %PilotSysInfo{rom_version: 0x05040000, prod_id: "Palm TX"}
+
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, sys_info)
+
+      assert_received {:write, apt}
+      assert apt.category == 1
+    end
+
+    test "an unconvertible calendar name substitutes '?', warns, and uses the substituted slot name",
+         %{palm_user: palm_user} do
+      test_pid = self()
+
+      {:ok, _event} = create_event_in_calendar("東京 Office", "Tokyo Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
+        send(test_pid, {:app_info, slots, last_unique_id})
+        {:ok, _sd, 0}
+      end)
+
+      patch_standard_writes(test_pid)
+
+      assert {:ok, %{warnings: warnings, failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      # The calendar name needed '?' substitution: the event syncs, the
+      # slot receives the substituted name, and the summary carries the
+      # lossy warning for the event (the flag the catalog already
+      # documents — no new one).
+      assert %{flag: :lossy_substitution, headline: "Tokyo Event", date: ~D[2030-06-01]} in warnings
+
+      assert_received {:app_info, slots, _last}
+      created = Enum.find(slots, &(&1.name != "" and &1.name != "Unfiled"))
+      assert created.name == "?? Office"
+
+      assert_received {:write, apt}
+      assert apt.category == created.id
     end
   end
 end
