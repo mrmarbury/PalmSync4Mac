@@ -615,24 +615,58 @@ final class CalendarEventsTests: XCTestCase {
         // An exotic multi-RRULE event (only importable from foreign ICS
         // files — Apple's UI writes one rule): the marker must be true so the
         // Elixir RecurrenceMapper classifies the event
-        // :unsupported_recurrence_rule (amended law, branch 1.2), and the
-        // first rule must still serialize as recurrence_rule so the
-        // event's real cadence travels with the payload.
-        let first = EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
-                                     end: EKRecurrenceEnd(occurrenceCount: 5))
-        let second = EKRecurrenceRule(recurrenceWith: .weekly, interval: 1,
-                                      daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .monday, weekNumber: 0)],
-                                      daysOfTheMonth: nil, monthsOfTheYear: nil,
-                                      weeksOfTheYear: nil, daysOfTheYear: nil,
-                                      setPositions: nil, end: nil)
-        event.recurrenceRules = [first, second]
+        // :unsupported_recurrence_rule (amended law, branch 1.2), and one
+        // rule must still serialize as recurrence_rule so the event's real
+        // cadence travels with the payload.
+        //
+        // The test deliberately does NOT assert WHICH of the two rules
+        // serializes as the payload's single rule. EKEvent.recurrenceRules
+        // preserves neither array order nor object identity through
+        // set/read-back (verified with a standalone scratch binary against
+        // the installed SDK — a [daily, weekly] array set on an event reads
+        // back with the weekly rule first, as fresh copies; see the fix-m
+        // run-01 result file,
+        // .agents/results/result-mobile-fix-m-01-20261201-201728.md). The
+        // port's contract is only: the FIRST rule as the platform returns
+        // it serializes. So this test asserts membership instead: whichever
+        // rule serialized must be one of the two rules that were set,
+        // recognizable by its own field values. Production never consumes
+        // this rule anyway — the multi_recurrence_rule marker makes the
+        // Elixir side refuse the event before any rule is interpreted.
+        let dailyRule = EKRecurrenceRule(recurrenceWith: .daily, interval: 1,
+                                         end: EKRecurrenceEnd(occurrenceCount: 5))
+        let weeklyRule = EKRecurrenceRule(recurrenceWith: .weekly, interval: 1,
+                                          daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .monday, weekNumber: 0)],
+                                          daysOfTheMonth: nil, monthsOfTheYear: nil,
+                                          weeksOfTheYear: nil, daysOfTheYear: nil,
+                                          setPositions: nil, end: nil)
+        event.recurrenceRules = [dailyRule, weeklyRule]
 
         let payload = await payloadForFirstEvent(event)
         XCTAssertEqual(payload?["multi_recurrence_rule"] as? Bool, true)
         let rule = payload?["recurrence_rule"] as? [String: Any]
-        XCTAssertNotNil(rule, "first rule must still serialize, got: \(payload?["recurrence_rule"] ?? "nil")")
-        XCTAssertEqual(rule?["frequency"] as? String, "daily")
-        XCTAssertEqual(rule?["count"] as? Int, 5)
+        XCTAssertNotNil(rule, "one rule must still serialize, got: \(payload?["recurrence_rule"] ?? "nil")")
+
+        // Membership: the serialized rule must carry the field values of
+        // the set rule matching its frequency — the platform cannot
+        // smuggle in a rule that was not set.
+        let frequency = rule?["frequency"] as? String
+        XCTAssertTrue(frequency == "daily" || frequency == "weekly",
+                      "serialized rule is neither of the two set rules: \(String(describing: rule))")
+        XCTAssertEqual(rule?["interval"] as? Int, 1,
+                       "both set rules carry interval 1, so the serialized rule must too")
+        if frequency == "daily" {
+            XCTAssertEqual(rule?["count"] as? Int, 5,
+                           "the daily rule was set to end after 5 occurrences")
+        } else if frequency == "weekly" {
+            let dows = rule?["days_of_the_week"] as? [[String: Any]]
+            XCTAssertEqual(dows?.count, 1,
+                           "the weekly rule was set with one BYDAY entry")
+            XCTAssertEqual(dows?.first?["day"] as? String, "MO",
+                           "the weekly rule was set with a plain Monday entry")
+            XCTAssertTrue(rule?["count"] is NSNull,
+                          "the weekly rule was set never-ending")
+        }
     }
 
     func testPayloadMultiRecurrenceRuleMarkerFalseForSingleRule() async {
