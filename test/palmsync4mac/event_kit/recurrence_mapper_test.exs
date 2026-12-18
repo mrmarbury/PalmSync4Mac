@@ -290,22 +290,6 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
       assert fields.repeat_end == ~D[2026-02-10]
     end
 
-    test "monthly-by-date day 31, count 3: months without a 31st have no occurrence" do
-      # RFC recurrence semantics: BYMONTHDAY=31 skips February and the
-      # 30-day months entirely, so the third occurrence is May 31.
-      monthly =
-        rule(%{
-          "frequency" => "monthly",
-          "count" => 3,
-          "days_of_the_month" => [31]
-        })
-
-      assert {:ok, fields, []} =
-               RecurrenceMapper.classify(monthly, ~D[2026-01-31], @headline)
-
-      assert fields.repeat_end == ~D[2026-05-31]
-    end
-
     test "monthly-by-date day 15, count 2, interval 2" do
       monthly =
         rule(%{
@@ -337,19 +321,6 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
                RecurrenceMapper.classify(yearly, ~D[2026-05-17], @headline)
 
       assert fields.repeat_end == ~D[2028-05-17]
-    end
-
-    test "yearly on Feb 29, count 2: only leap years occur, so the end clamps" do
-      # Candidate years step by the interval; a year without a Feb 29 has no
-      # occurrence. From 2028 the next leap year is 2032 — beyond the device
-      # range — so the repeat end clamps to the last device date.
-      yearly = rule(%{"frequency" => "yearly", "count" => 2})
-
-      assert {:ok, fields, [warning]} =
-               RecurrenceMapper.classify(yearly, ~D[2028-02-29], @headline)
-
-      assert fields.repeat_end == @device_max
-      assert warning == %{flag: :count_clamped, headline: @headline, date: ~D[2028-02-29]}
     end
 
     test "a count whose Nth occurrence is exactly 2031-12-31 does not warn" do
@@ -586,6 +557,51 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
       assert_error(monthly, ~D[2026-01-31])
     end
 
+    # VERIFY ruling 1 (2026-12-18): the Palm Date Book does not SKIP
+    # months that lack the selected day. The DateDB.c repeat paths clamp
+    # the day to the month end, so a BYMONTHDAY=31 series would show
+    # phantom occurrences — on the 30th, and on February's last day —
+    # that the Apple series does not have. The mapper refuses these
+    # shapes outright; future support that mirrors the Apple expansion
+    # is ticketed as #55. Before the ruling these tests lived in the
+    # branch-1.1 COUNT describe and pinned Apple's skip convention as
+    # representable truth.
+    test "monthly-by-date base day 31 — the device clamps, never skips" do
+      monthly =
+        rule(%{
+          "frequency" => "monthly",
+          "count" => 3,
+          "days_of_the_month" => [31]
+        })
+
+      assert_error(monthly, ~D[2026-01-31])
+    end
+
+    test "monthly-by-date base day 30" do
+      monthly = rule(%{"frequency" => "monthly", "days_of_the_month" => [30]})
+      assert_error(monthly, ~D[2026-04-30])
+    end
+
+    test "monthly-by-date base day 29" do
+      monthly = rule(%{"frequency" => "monthly", "days_of_the_month" => [29]})
+      assert_error(monthly, ~D[2026-01-29])
+    end
+
+    # Same ruling, the yearly family: the device's yearly repeat replays
+    # the record's own begin date, and DateDB.c clamps a Feb 29 begin to
+    # Feb 28 in non-leap years — three phantom occurrences per non-leap
+    # year that the Apple series (which skips them) does not have.
+    test "yearly on a February 29 base — forever and counted forms alike" do
+      assert_error(rule(%{"frequency" => "yearly"}), ~D[2028-02-29])
+      assert_error(rule(%{"frequency" => "yearly", "count" => 2}), ~D[2028-02-29])
+    end
+
+    test "yearly on February 29 is refused for every leap-year base in the device range" do
+      for year <- 1904..2031, Date.leap_year?(Date.new!(year, 1, 1)) do
+        assert_error(rule(%{"frequency" => "yearly"}), Date.new!(year, 2, 29))
+      end
+    end
+
     test "monthly rule mixing by-day and by-date selectors is neither pure form" do
       monthly =
         rule(%{
@@ -727,7 +743,15 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
             base <- base_gen(),
             ordinal <- member_of([1, 2, 3, 4, -1]),
             weekday <- member_of(@weekday_codes),
-            month_day <- integer(1..31),
+            # Capped at 28 because VERIFY ruling 1 refuses monthly-by-date
+            # days 29, 30 and 31 outright — the device clamps them to the
+            # month end (phantom occurrences), so they are not
+            # representable and never reach the oracle below. Day 28
+            # exists in every month, February included. The refusal has
+            # its own property below; the brute-force oracle no longer
+            # encodes Apple's skip convention as truth, it encodes the
+            # law.
+            month_day <- integer(1..28),
             week_days <- list_of(member_of(@weekday_codes), max_length: 7, uniq?: true),
             count <- integer(1..300),
             until_year <- integer(1900..2150),
@@ -798,6 +822,30 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
 
         assert Date.compare(fields.repeat_end, @device_min) in [:eq, :gt]
         assert Date.compare(fields.repeat_end, @device_max) in [:eq, :lt]
+      end
+    end
+
+    # VERIFY ruling 1: monthly-by-date days 29-31 are refused for EVERY
+    # interval, base and end condition — the property form of the
+    # example tests above, holding over the whole shape space the
+    # generator no longer produces.
+    property "monthly-by-date rules selecting day 29, 30 or 31 are refused (the law, not the Apple skip)" do
+      check all(
+              day <- integer(29..31),
+              base <- base_gen(),
+              end_kind <- member_of([:forever, :count, :until])
+            ) do
+        monthly = rule(%{"frequency" => "monthly", "days_of_the_month" => [day]})
+
+        monthly =
+          case end_kind do
+            :forever -> monthly
+            :count -> %{monthly | "count" => 3}
+            :until -> %{monthly | "until" => "2030-06-30"}
+          end
+
+        assert {:error, %{reason: :unsupported_recurrence_rule, headline: @headline, date: base}} ==
+                 RecurrenceMapper.classify(monthly, base, @headline)
       end
     end
 
