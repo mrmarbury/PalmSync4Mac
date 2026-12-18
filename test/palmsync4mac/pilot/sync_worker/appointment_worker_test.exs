@@ -1153,6 +1153,46 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       refute_received {:app_info, _, _}
     end
 
+    test "a device reporting lastUniqueID 127 wraps the next created category id to 1", %{
+      palm_user: palm_user,
+      calendar_event: calendar_event
+    } do
+      test_pid = self()
+
+      mark_fixture_synced(palm_user.id, calendar_event)
+
+      {:ok, _event} = create_event_in_calendar("Wrap Calendar", "Wrap Event")
+
+      patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
+        {:ok, _sd, empty_device_slots(), 127}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_app_info, fn _sd, _db, slots, last_unique_id ->
+        send(test_pid, {:app_info, slots, last_unique_id})
+        {:ok, 42, 0}
+      end)
+
+      patch_standard_writes(test_pid)
+
+      assert {:ok, %{warnings: [], failed: []}} =
+               AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      assert_received {:write, apt}
+
+      # The device's category id counter is one byte that wraps at 127 to
+      # 1 (mirroring the Date Book's own category-creating tools): a
+      # device at the ceiling still gets new categories, and the write
+      # back carries the wrapped counter so the device and the join stay
+      # in step.
+      assert apt.category == 1
+
+      assert_received {:app_info, slots, last_unique_id}
+      wrapped = Enum.find(slots, &(&1.name == "Wrap Calendar"))
+      assert wrapped.id == 1
+      assert wrapped.renamed == true
+      assert last_unique_id == 1
+    end
+
     test "a full category list writes Unfiled, logs, and returns the collectable warning",
          %{
            palm_user: palm_user,

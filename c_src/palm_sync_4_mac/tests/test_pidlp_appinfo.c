@@ -200,6 +200,26 @@ void test_read_datebook_prefs_refuses_version_above_4_as_missing(void) {
     TEST_ASSERT_EQUAL(42, result_recorder.last_result.data.client_sd);
 }
 
+void test_read_datebook_prefs_short_pref_data_is_error(void) {
+    UnifexEnv env;
+    /* A pref answer shorter than the leading dayStartHour/dayEndHour
+     * words is a corrupt read, not a missing preference: the version
+     * gate passes (version 4), but two bytes cannot hold a day frame,
+     * and guessing one would violate the no-approximate-data rule. */
+    mock_state.dlp_ReadAppPreference_return = 2;
+    mock_state.mock_pref_len = 2;
+    mock_state.mock_pref_data[0] = 0x00;
+    mock_state.mock_pref_data[1] = 0x08;
+    mock_state.mock_pref_version = 4;
+
+    UNIFEX_TERM result = read_datebook_prefs(&env, 42);
+
+    TEST_ASSERT_EQUAL(RESULT_ERROR, result_recorder.last_result.data.kind);
+    /* The short byte count is carried as the result code. */
+    TEST_ASSERT_EQUAL(2, result_recorder.last_result.data.result);
+    TEST_ASSERT_EQUAL(42, result_recorder.last_result.data.client_sd);
+}
+
 void test_read_datebook_prefs_palmos_other_error_is_generic_error(void) {
     UnifexEnv env;
     mock_state.dlp_ReadAppPreference_return = PI_ERR_DLP_PALMOS;

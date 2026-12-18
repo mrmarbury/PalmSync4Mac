@@ -87,6 +87,7 @@ extern void test_read_datebook_prefs_missing_palmos_not_found(void);
 extern void test_read_datebook_prefs_accepts_version_1(void);
 extern void test_read_datebook_prefs_accepts_version_3(void);
 extern void test_read_datebook_prefs_refuses_version_above_4_as_missing(void);
+extern void test_read_datebook_prefs_short_pref_data_is_error(void);
 extern void test_read_datebook_prefs_palmos_other_error_is_generic_error(void);
 extern void test_read_datebook_prefs_transport_error_is_generic_error(void);
 extern void test_read_app_info_success_full_category_list(void);
@@ -194,6 +195,7 @@ int main(void) {
     RUN_TEST(test_read_datebook_prefs_accepts_version_1);
     RUN_TEST(test_read_datebook_prefs_accepts_version_3);
     RUN_TEST(test_read_datebook_prefs_refuses_version_above_4_as_missing);
+    RUN_TEST(test_read_datebook_prefs_short_pref_data_is_error);
     RUN_TEST(test_read_datebook_prefs_palmos_other_error_is_generic_error);
     RUN_TEST(test_read_datebook_prefs_transport_error_is_generic_error);
     RUN_TEST(test_read_app_info_success_full_category_list);
