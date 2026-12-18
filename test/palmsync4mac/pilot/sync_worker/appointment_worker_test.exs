@@ -1153,13 +1153,14 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       refute_received {:app_info, _, _}
     end
 
-    test "a full category list writes Unfiled and logs a warning", %{
-      palm_user: palm_user,
-      calendar_event: calendar_event
-    } do
+    test "a full category list writes Unfiled, logs, and returns the collectable warning",
+         %{
+           palm_user: palm_user,
+           calendar_event: calendar_event
+         } do
       mark_fixture_synced(palm_user.id, calendar_event)
 
-      {:ok, _event} = create_event_in_calendar("Brand New", "Overflow Event")
+      {:ok, event} = create_event_in_calendar("Brand New", "Overflow Event")
 
       patch(PalmSync4Mac.Comms.Pidlp, :read_app_info, fn _sd, _db ->
         {:ok, _sd, full_device_slots(), 127}
@@ -1167,17 +1168,27 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
 
       patch_standard_writes(self())
 
+      test_pid = self()
+
       log =
         capture_log(fn ->
-          assert {:ok, %{warnings: [], failed: []}} =
-                   AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+          {:ok, summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+          send(test_pid, {:summary, summary})
         end)
+
+      assert_received {:summary, %{warnings: warnings, failed: []}}
 
       assert_received {:write, apt}
       assert apt.category == 0
 
-      # The no-free-slot fallback stays a Logger warning per the law's
-      # letter — it is not a summary collectable.
+      # VERIFY ruling 5 (2026-12-18): the no-free-slot fallback returns
+      # the collectable warning IN ADDITION to the Logger warning — a UI
+      # will exist, and the user must see that the event landed in
+      # Unfiled and why. The entry follows the collectable payload law:
+      # the :unfiled_fallback flag plus the full calendar event.
+      assert [%{flag: :unfiled_fallback, event: %CalendarEvent{} = warned}] = warnings
+      assert warned.id == event.id
+      assert warned.calendar_name == "Brand New"
       assert log =~ "Unfiled"
     end
 
