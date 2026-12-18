@@ -868,6 +868,22 @@ UNIFEX_TERM write_app_info(UnifexEnv *env, int client_sd, int dbhandle,
                                         "Category list must hold exactly 16 slots");
   }
 
+  /* Every slot name is validated up front, before any device I/O.
+   * The slot holds 15 name bytes plus its null (CATEGORY_NAME_SLOT_LEN),
+   * and the Elixir worker is the only cut site — it trims every encoded
+   * name to fit before the call — so a longer name reaching the NIF is a
+   * caller defect. It is refused by name rather than silently clamped:
+   * a clamp would write a name the user never typed (VERIFY ruling 3,
+   * 2026-12-18). */
+  for (int i = 0; i < CATEGORY_COUNT; i++) {
+    if (categories[i].name != NULL &&
+        strlen(categories[i].name) > CATEGORY_NAME_SLOT_LEN - 1) {
+      return write_app_info_result_error(
+          env, client_sd, -1,
+          "Category name longer than the 15-byte device slot");
+    }
+  }
+
   buf = pi_buffer_new(0xffff);
   if (buf == NULL) {
     return write_app_info_result_error(env, client_sd, -1, "Out of memory");
@@ -897,11 +913,10 @@ UNIFEX_TERM write_app_info(UnifexEnv *env, int client_sd, int dbhandle,
     unsigned char *name_slot =
         &buf->data[CATEGORY_NAMES_OFFSET + i * CATEGORY_NAME_SLOT_LEN];
     memset(name_slot, 0, CATEGORY_NAME_SLOT_LEN);
+    /* The length was validated up front, so the copy cannot overflow
+     * the slot and no clamp ever fires here. */
     if (categories[i].name != NULL) {
       size_t name_len = strlen(categories[i].name);
-      if (name_len > CATEGORY_NAME_SLOT_LEN - 1) {
-        name_len = CATEGORY_NAME_SLOT_LEN - 1;
-      }
       memcpy(name_slot, categories[i].name, name_len);
     }
     buf->data[CATEGORY_IDS_OFFSET + i] = (unsigned char)(categories[i].id & 0xff);
