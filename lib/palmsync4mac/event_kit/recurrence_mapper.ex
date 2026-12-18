@@ -422,9 +422,9 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
             {:ok, false, date, []}
         end
 
-      :error ->
-        :error
-
+      # Date.from_iso8601/1 returns {:ok, date} | {:error, reason} —
+      # there is no bare :error arm to catch, and this clause already
+      # covers every failing value.
       {:error, _reason} ->
         :error
     end
