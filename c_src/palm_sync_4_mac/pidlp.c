@@ -710,14 +710,18 @@ UNIFEX_TERM delete_record(UnifexEnv *env, int client_sd, int dbhandle,
  * deliberately has no equivalent here.
  *
  * The pref read returns the struct's version word separately from the
- * data. Only the ratified version 4 is trusted: Palm OS answers a
- * missing preference with the wire form of noPreferenceFound (0xFFFF),
- * and the Date Book application itself treats any future version the
- * same as "not found" because the layout can no longer be assumed. A
- * missing answer must NOT fall back to factory defaults (engineer
- * decision R2: a clean skip beats approximate data) — the caller turns
- * both :missing and :error into :day_frame_unavailable and skips every
- * all-day candidate for this sync.
+ * data. Versions 1 through 4 are all accepted: the DatebookPreferenceType
+ * structure appends fields per version and never moves a leading field,
+ * so dayStartHour and dayEndHour lead the struct in every version the
+ * device application reads, and the application itself reads any version
+ * of at most 4 and uses the stored day frame — a version above 4 is
+ * treated the same as "not found" because the layout can no longer be
+ * assumed. Version 1-3 records occur on pre-3.5 hardware, the population
+ * the DateBook v1 write path serves (engineer decision, VERIFY ruling
+ * 2026-12-18). A missing or refused answer must NOT fall back to factory
+ * defaults (engineer decision R2: a clean skip beats approximate data) —
+ * the caller turns both :missing and :error into
+ * :day_frame_unavailable and skips every all-day candidate for this sync.
  *
  * Error mapping follows the same pilot-link convention as delete_record:
  * a transport failure returns its negative code untouched, while a
@@ -727,7 +731,8 @@ UNIFEX_TERM delete_record(UnifexEnv *env, int client_sd, int dbhandle,
 #define DATEBOOK_PREF_CREATOR 0x64617465UL /* 'date' == sysFileCDatebook */
 #define DATEBOOK_PREF_ID 0x00
 #define DATEBOOK_PREF_BACKUP 1 /* saved (backed-up) preferences, not the RAM copy */
-#define DATEBOOK_PREF_EXPECTED_VERSION 4
+#define DATEBOOK_PREF_MIN_VERSION 1 /* pre-3.5 hardware writes version 1 records */
+#define DATEBOOK_PREF_MAX_VERSION 4 /* the highest version the device application reads */
 #define DATEBOOK_PREF_MAX_SIZE 64 /* well above any DatebookPreferenceType; only 4 bytes are read */
 
 UNIFEX_TERM read_datebook_prefs(UnifexEnv *env, int client_sd) {
@@ -749,9 +754,11 @@ UNIFEX_TERM read_datebook_prefs(UnifexEnv *env, int client_sd) {
                                             "dlp_ReadAppPreference failed");
   }
 
-  /* No usable preference: nothing stored (0xFFFF wire answer), or a
+  /* No usable preference: nothing stored (the 0xFFFF wire answer of
+   * Palm OS noPreferenceFound lands above the accepted range), or a
    * struct version whose layout cannot be trusted. Never a guess. */
-  if (version != DATEBOOK_PREF_EXPECTED_VERSION) {
+  if (version < DATEBOOK_PREF_MIN_VERSION ||
+      version > DATEBOOK_PREF_MAX_VERSION) {
     return read_datebook_prefs_result_missing(env, client_sd);
   }
 
