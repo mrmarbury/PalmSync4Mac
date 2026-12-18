@@ -48,14 +48,39 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
       doc: "Alarm advance time by X units. Default is 0"
     )
 
-    field(:alarm_advance_units, AlarmAdvanceUnit.t(),
+    # The three enum-typed fields below carry the INTEGER wire values, not
+    # the enum modules' type unions: every write path stores `.value()`
+    # integers (the mapper's fields_of/1 clauses, unit_to_advance_value/1,
+    # and the struct defaults), the NIF copies each integer into the C
+    # Appointment_t enum field untranslated (pidlp.c assigns
+    # `pilot_appointment.repeatDay = appointment.repeat_day` and its
+    # CalendarDB twin), and pilot-link packs the raw enum number onto the
+    # wire. The ranges are verified against the vendored pilot-link
+    # reference pi-datebook.h: `enum alarmTypes { advMinutes, advHours,
+    # advDays }` is 0..2 and `enum repeatTypes` is 0..5 (repeatNone
+    # through repeatYearly), matching this project's Elixir enums
+    # exactly. For repeat_day the stored values are the Elixir
+    # DayOfMonthType values 1..35 (FirstSun=1 .. LastSat=35; the
+    # monthly-by-date family stores its day number 1..28, a subset of
+    # the same range). NOTE, flagged to the engineer (fix-c escalation,
+    # pre-existing on main, NOT changed here): the vendored C enum in
+    # pi-datebook.h numbers the SAME slots 0-based (dom1stSun=0 ..
+    # domLastSat=34) and the device decodes the byte as `dayOfMonth % 7`
+    # with 0=Sunday (DateDB.c UnDayOfMonth), so the Elixir 1-based values
+    # are off by one weekday on the wire — fixing that is a behavior
+    # change outside this typespec task; this field type records what the
+    # struct actually stores today so t() stays satisfiable and dialyzer
+    # keeps seeing the real write paths.
+    field(:alarm_advance_units, 0..2,
       default: AlarmAdvanceUnit.Minutes.value(),
-      doc: "Alarm advance units as AlarmAdvanceUnit enum. Default is Minutes"
+      doc:
+        "Alarm advance units as its integer wire value (0=Minutes, 1=Hours, 2=Days, per pi-datebook.h enum alarmTypes). Default is Minutes"
     )
 
-    field(:repeat_type, RepeatType.t(),
+    field(:repeat_type, 0..5,
       default: RepeatType.None.value(),
-      doc: "Repeat type as RepeatType enum. Default is None"
+      doc:
+        "Repeat type as its integer wire value (0=None .. 5=Yearly, per pi-datebook.h enum repeatTypes). Default is None"
     )
 
     field(:repeat_forever, boolean(),
@@ -73,9 +98,10 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
       doc: "Repeat frequency, i.e. how many times to repeat. Default is 0"
     )
 
-    field(:repeat_day, DayOfMonthType.t(),
+    field(:repeat_day, 1..35,
       default: DayOfMonthType.FirstSun.value(),
-      doc: "Day of the month type as DayOfMonthType enum. Default is FirstSun"
+      doc:
+        "Repeat day as its integer wire value: the DayOfMonthType ordinal-weekday slots 1..35 (FirstSun=1 .. LastSat=35); the monthly-by-date family stores its day number 1..28, a subset. Default is FirstSun"
     )
 
     field(:repeat_days, list(non_neg_integer()),
