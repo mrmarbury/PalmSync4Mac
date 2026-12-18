@@ -11,10 +11,13 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   rows for every pending event, and the operator remediation in the log.
 
   The reply is the sync summary {:ok, %{warnings: [...], failed: [...]}}:
-  the converter's collectable warnings and the per-event failure payloads
-  as plain %{reason, headline, date} maps. Per-event failures also land in
-  their join rows (rec_id 0, retried next sync) — the summary is reporting,
-  not the retry mechanism.
+  the converter's collectable warnings and the category warnings as
+  %{flag, event} maps (the flag plus the full stored event, per the
+  collectable payload law), and the per-event failures as
+  {:error, reason, event} tuples (the converter's named error plus the
+  full event, so a future UI can show and repair without a re-fetch).
+  Per-event failures also land in their join rows (rec_id 0, retried
+  next sync) — the summary is reporting, not the retry mechanism.
   """
 
   use GenServer
@@ -470,8 +473,10 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
 
   # Every push candidate converts, resolves its calendar's category, then
   # writes; the summary collects the converter's collectable warnings plus
-  # the category lossy warnings and the per-event failure payloads (A3
-  # plain maps: %{reason, headline, date}). The category state threads
+  # the category warnings and the per-event failure payloads (A3: warnings
+  # as %{flag, event} maps, failures as {:error, reason, event} tuples —
+  # the ratified collectable shapes, not the mapper's internal
+  # headline-and-date forms). The category state threads
   # through the reduce so the list mutations of the whole pass batch into
   # ONE write-back. Per-event failures still land in their join rows
   # (rec_id 0) — the summary is reporting, not the retry mechanism.
@@ -653,9 +658,17 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   # a single write_app_info call carrying the full 16-slot list and the
   # bumped lastUniqueID (the NIF preserves the app-specific tail
   # byte-for-byte and refuses short lists). An untouched block is never
-  # written. A failed write-back is logged loudly — records already carry
-  # their category ids and the next sync re-reads the real device state —
-  # a deep transport fault, not something this sync can repair.
+  # written. A failed write-back is logged loudly, and the already-written
+  # records of THIS sync keep a dangling category byte: their slot never
+  # landed on the device, so until the slot exists they show under no
+  # category the device can name. The heal is deterministic and needs no
+  # code here: the failed write also means the device's lastUniqueID never
+  # advanced, so the next sync's re-read reports the same free-slot layout
+  # and the same lastUniqueID, the slot creation runs again and recreates
+  # the category with the SAME id — at which point the dangling bytes of
+  # every already-written record point at a real, correctly named slot.
+  # Only a write-back that fails on every sync forever (a deep transport
+  # fault) leaves the dangle in place, and that is logged loudly here.
   defp flush_categories(_client_sd, _db_handle, %{dirty?: false}), do: :ok
 
   defp flush_categories(client_sd, db_handle, categories) do

@@ -19,6 +19,14 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
   is a programming error and raises FunctionClauseError, because "no rule"
   is branch 2/3 of the decision tree (a plain or all-day record), not an
   unrepresentable rule.
+
+  Reporting shapes: this module's returns carry its INTERNAL diagnostic
+  forms — errors as %{reason, headline, date}, warnings as
+  %{flag, headline, date}. The converter (DatebookAppointment) re-wraps
+  both into the ratified collectable shapes before they leave the sync:
+  errors as {:error, reason, event}, warnings as %{flag, event} (the
+  collectable payload law — the UI collects the full stored event, never
+  the mapper's internal headline-and-date detail).
   """
 
   alias PalmSync4Mac.Comms.Pidlp.DayOfMonthType
@@ -70,10 +78,14 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
       {:ok, to_fields(family, forever?, repeat_end), warnings}
     else
       :error ->
-        # Branch 1.2: nothing is written, the payload carries the headline
-        # and date for a future cleanup UI, and the failed join row keeps
+        # Branch 1.2: nothing is written, and the failed join row keeps
         # rec_id 0 so the next sync retries — the failure clears by itself
-        # once the user fixes the event.
+        # once the user fixes the event. The payload below is the MAPPER'S
+        # internal form (named reason plus the headline and base date it
+        # diagnosed); the converter re-wraps it into the ratified
+        # collectable shape {:error, reason, event} — the UI payload is
+        # the full stored event, per the collectable payload law, and the
+        # headline and date never leave this module's boundary.
         {:error, %{reason: :unsupported_recurrence_rule, headline: headline, date: base}}
     end
   end

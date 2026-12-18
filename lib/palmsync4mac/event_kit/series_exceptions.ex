@@ -57,8 +57,16 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
   the first occurrence it ever saw (unchanged re-syncs go stale), and
   the frozen anchor is what lets the diff see a deleted occurrence that
   predates everything this fetch returned. When a rule edit resets the
-  anchor, a one-sync derivation mismatch self-heals on the next sync,
-  exactly the way the law's fresh-replacement clause demands.
+  anchor, the derivation effects are deterministic for a given stored
+  base: the expansion runs the fresh rule's own arithmetic from whatever
+  base the stored row and the fetch supply, and the fresh-replacement
+  clause swaps the whole stored exception set for the newly derived one —
+  a one-sync mismatch cancels by construction on the next derivation, it
+  is not repaired by any code here. The base-dependent shapes where a
+  stored base could distort the expansion (monthly-by-date days 29-31,
+  a yearly February 29) are refused outright by the mapper's
+  representability gate (VERIFY ruling 1, 2026-12-18), so they never
+  reach the expansion at all.
   """
 
   require Logger
@@ -275,8 +283,10 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
   # The stored row of every fetched series, keyed by apple_event_id,
   # holding its Mac-local start date. A read failure degrades to "no
   # stored anchors" — the derivation still runs on fetch-anchored
-  # expansion and any mismatch self-heals next sync, so the sync must
-  # not abort over it.
+  # expansion, and whatever mismatch that produces cancels by
+  # construction on the next derivation (the fresh-replacement clause
+  # swaps the whole stored set for the newly derived one; no code
+  # repairs anything), so the sync must not abort over it.
   defp stored_anchors([]), do: %{}
 
   defp stored_anchors(ids) do
