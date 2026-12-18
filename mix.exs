@@ -9,6 +9,7 @@ defmodule PalmSync4Mac.MixProject do
       start_permanent: Mix.env() == :prod,
       compilers: [:unifex, :bundlex] ++ Mix.compilers(),
       deps: deps(),
+      elixirc_paths: elixirc_paths(Mix.env()),
 
       # Docs
       name: "PalmSync4Mac",
@@ -17,6 +18,11 @@ defmodule PalmSync4Mac.MixProject do
       docs: &docs/0
     ]
   end
+
+  # The shared test fixtures (PalmSync4Mac.TestSupport) compile only in
+  # the test environment; production and dev builds never see them.
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
 
   # Run "mix help compile.app" to learn about applications.
   def application do

@@ -20,41 +20,58 @@ defmodule PalmSync4Mac.Comms.Pidlp do
     value(Days, 2)
   end
 
+  # DayOfMonthType numbers its slots exactly as the wire does: the
+  # vendored pilot-link reference pi-datebook.h defines enum
+  # DayOfMonthType as dom1stSun=0 through domLastSat=34, and the Palm
+  # OS Date Book application decodes the byte itself (DateDB.c
+  # UnDayOfMonth: weekday = byte % 7 with Sunday=0, week = byte / 7
+  # with week 4 meaning the last). The NIF copies this integer into
+  # the C enum field untranslated and pilot-link packs the raw value
+  # onto the wire, so the Elixir numbering IS the device numbering —
+  # there is no translation step anywhere to fix up a mismatch. This
+  # enum previously numbered the same slots 1-based (FirstSun=1 ..
+  # LastSat=35), which wrote every monthly-by-day record one weekday
+  # off on the device and made byte 35 decode as a fifth-week date
+  # the device never produces; the engineer ruled on 2026-12-18 (task
+  # fix-d, Refs: #54) that the enum match the wire. The exhaustive
+  # device-oracle test
+  # (test/palmsync4mac/comms/pidlp/day_of_month_type_test.exs) pins
+  # every slot against the device's decode arithmetic.
   defenum DayOfMonthType, :integer do
-    value(FirstSun, 1)
-    value(FirstMon, 2)
-    value(FirstTue, 3)
-    value(FirstWen, 4)
-    value(FirstThu, 5)
-    value(FirstFri, 6)
-    value(FirstSat, 7)
-    value(SecondSun, 8)
-    value(SecondMon, 9)
-    value(SecondTue, 10)
-    value(SecondWen, 11)
-    value(SecondThu, 12)
-    value(SecondFri, 13)
-    value(SecondSat, 14)
-    value(ThirdSun, 15)
-    value(ThirdMon, 16)
-    value(ThirdTue, 17)
-    value(ThirdWen, 18)
-    value(ThirdThu, 19)
-    value(ThirdFri, 20)
-    value(ThirdSat, 21)
-    value(FourthSun, 22)
-    value(FourthMon, 23)
-    value(FourthTue, 24)
-    value(FourthWen, 25)
-    value(FourthThu, 26)
-    value(FourthFri, 27)
-    value(FourthSat, 28)
-    value(LastSun, 29)
-    value(LastMon, 30)
-    value(LastTue, 31)
-    value(LastWen, 32)
-    value(LastThu, 33)
-    value(LastFri, 34)
-    value(LastSat, 35)
+    value(FirstSun, 0)
+    value(FirstMon, 1)
+    value(FirstTue, 2)
+    value(FirstWen, 3)
+    value(FirstThu, 4)
+    value(FirstFri, 5)
+    value(FirstSat, 6)
+    value(SecondSun, 7)
+    value(SecondMon, 8)
+    value(SecondTue, 9)
+    value(SecondWen, 10)
+    value(SecondThu, 11)
+    value(SecondFri, 12)
+    value(SecondSat, 13)
+    value(ThirdSun, 14)
+    value(ThirdMon, 15)
+    value(ThirdTue, 16)
+    value(ThirdWen, 17)
+    value(ThirdThu, 18)
+    value(ThirdFri, 19)
+    value(ThirdSat, 20)
+    value(FourthSun, 21)
+    value(FourthMon, 22)
+    value(FourthTue, 23)
+    value(FourthWen, 24)
+    value(FourthThu, 25)
+    value(FourthFri, 26)
+    value(FourthSat, 27)
+    value(LastSun, 28)
+    value(LastMon, 29)
+    value(LastTue, 30)
+    value(LastWen, 31)
+    value(LastThu, 32)
+    value(LastFri, 33)
+    value(LastSat, 34)
   end
 end

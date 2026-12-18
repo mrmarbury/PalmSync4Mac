@@ -1,5 +1,6 @@
 /*
- * pisock_mocks.c — Stub implementations for all 21 pilot-link API functions.
+ * pisock_mocks.c — Stub implementations for the pilot-link API functions
+ * used by pidlp.c (sockets, DLP calls, pack helpers).
  *
  * Contract: §5 Mock Implementation
  * Each stub reads from mock_state for return values and increments call counts.
@@ -140,10 +141,10 @@ int dlp_WriteRecord(int sd, int dbhandle, int flags, recordid_t recuid,
     (void)dbhandle;
     (void)flags;
     (void)recuid;
-    (void)catid;
     (void)databuf;
     (void)datasize;
     mock_state.dlp_WriteRecord_call_count++;
+    mock_state.last_WriteRecord_catid = catid;
     if (newrecuid && mock_state.dlp_WriteRecord_return >= 0) {
         *newrecuid = mock_state.mock_new_rec_id;
     }
@@ -184,6 +185,107 @@ int pack_CalendarEvent(const CalendarEvent_t *e, pi_buffer_t *buf, calendarType 
         }
     }
     return mock_state.pack_CalendarEvent_return;
+}
+
+int dlp_DeleteRecord(int sd, int dbhandle, int all, recordid_t recuid) {
+    (void)sd;
+    (void)dbhandle;
+    mock_state.dlp_DeleteRecord_call_count++;
+    mock_state.last_DeleteRecord_all = all;
+    mock_state.last_DeleteRecord_recuid = recuid;
+    return mock_state.dlp_DeleteRecord_return;
+}
+
+int pi_palmos_error(int sd) {
+    (void)sd;
+    mock_state.pi_palmos_error_call_count++;
+    return mock_state.pi_palmos_error_return;
+}
+
+/*
+ * Mock of the saved-preference read. The real dlp_ReadAppPreference
+ * returns the number of preference bytes the device sent (0 is a legal
+ * success — the slot exists but carries no payload) and fills the version
+ * out-parameter from the response header; a device that has no preference
+ * stored answers with version 0xFFFF (the wire form of Palm OS
+ * noPreferenceFound). Any negative return is an error and leaves the
+ * version out-parameter untouched, which the NIF must respect.
+ */
+int dlp_ReadAppPreference(int sd, unsigned long creator, int prefID, int backup,
+                          int maxsize, void *buffer, size_t *size, int *version) {
+    (void)sd;
+    mock_state.dlp_ReadAppPreference_call_count++;
+    mock_state.last_ReadAppPreference_creator = creator;
+    mock_state.last_ReadAppPreference_prefID = prefID;
+    mock_state.last_ReadAppPreference_backup = backup;
+    mock_state.last_ReadAppPreference_maxsize = maxsize;
+    if (mock_state.dlp_ReadAppPreference_return < 0) {
+        return mock_state.dlp_ReadAppPreference_return;
+    }
+    if (version) {
+        *version = mock_state.mock_pref_version;
+    }
+    if (size) {
+        *size = mock_state.mock_pref_len;
+    }
+    if (buffer && mock_state.mock_pref_len > 0) {
+        size_t n = mock_state.mock_pref_len;
+        if (n > (size_t)maxsize) {
+            n = (size_t)maxsize;
+        }
+        memcpy(buffer, mock_state.mock_pref_data, n);
+    }
+    return mock_state.dlp_ReadAppPreference_return;
+}
+
+/*
+ * Mock of the AppInfo block read. The real function clears the caller's
+ * pi_buffer and appends the raw device bytes; this mock emulates that by
+ * growing the buffer's storage when needed and copying the fixture in.
+ * The return value is the number of bytes read (>= 0) or a negative
+ * pilot-link error code.
+ */
+int dlp_ReadAppBlock(int sd, int dbhandle, int offset, int reqbytes, pi_buffer_t *retbuf) {
+    (void)sd;
+    (void)offset;
+    (void)reqbytes;
+    mock_state.dlp_ReadAppBlock_call_count++;
+    mock_state.last_ReadAppBlock_dbhandle = dbhandle;
+    if (mock_state.dlp_ReadAppBlock_return < 0) {
+        return mock_state.dlp_ReadAppBlock_return;
+    }
+    if (retbuf && mock_state.mock_app_block_len > 0) {
+        if (retbuf->allocated < mock_state.mock_app_block_len) {
+            free(retbuf->data);
+            retbuf->data = (unsigned char *)malloc(mock_state.mock_app_block_len);
+            retbuf->allocated = mock_state.mock_app_block_len;
+        }
+        if (retbuf->data) {
+            memcpy(retbuf->data, mock_state.mock_app_block, mock_state.mock_app_block_len);
+            retbuf->used = mock_state.mock_app_block_len;
+        }
+    }
+    return (int)mock_state.mock_app_block_len;
+}
+
+/*
+ * Mock of the AppInfo block write. The real function returns a negative
+ * pilot-link error code on failure and a non-negative result on success.
+ * On success the mock keeps a byte-for-byte copy of what the NIF packed,
+ * which is what the round-trip preservation test inspects.
+ */
+int dlp_WriteAppBlock(int sd, int dbhandle, const void *databuf, size_t datasize) {
+    (void)sd;
+    mock_state.dlp_WriteAppBlock_call_count++;
+    mock_state.last_WriteAppBlock_dbhandle = dbhandle;
+    if (mock_state.dlp_WriteAppBlock_return < 0) {
+        return mock_state.dlp_WriteAppBlock_return;
+    }
+    if (databuf && datasize > 0 && datasize <= sizeof(mock_state.captured_written_app_block)) {
+        memcpy(mock_state.captured_written_app_block, databuf, datasize);
+        mock_state.captured_written_app_block_len = datasize;
+    }
+    return (int)datasize;
 }
 
 void new_CalendarEvent(CalendarEvent_t *event) {

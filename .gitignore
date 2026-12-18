@@ -51,6 +51,10 @@ c_src/build/
 /.agents/results
 /.agents/state
 
+# local work-plan trackers — session-scoped by their own design;
+# docs/contracts/ is the durable spec home
+/docs/plans/
+
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
 

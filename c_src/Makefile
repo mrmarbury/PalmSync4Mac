@@ -27,6 +27,7 @@ TEST_HELPERS     = $(TEST_DIR)/test_pidlp_helpers.c
 TEST_READ        = $(TEST_DIR)/test_pidlp_read.c
 TEST_WRITE       = $(TEST_DIR)/test_pidlp_write.c
 TEST_CONNECTION  = $(TEST_DIR)/test_pidlp_connection.c
+TEST_APPINFO     = $(TEST_DIR)/test_pidlp_appinfo.c
 TEST_RUNNER      = $(TEST_DIR)/test_runner.c
 
 PIDLP_O       = $(BUILD_DIR)/pidlp.o
@@ -37,11 +38,12 @@ TEST_HELPERS_O    = $(BUILD_DIR)/test_helpers.o
 TEST_READ_O       = $(BUILD_DIR)/test_read.o
 TEST_WRITE_O      = $(BUILD_DIR)/test_write.o
 TEST_CONNECTION_O = $(BUILD_DIR)/test_connection.o
+TEST_APPINFO_O    = $(BUILD_DIR)/test_appinfo.o
 TEST_RUNNER_O     = $(BUILD_DIR)/test_runner.o
 
 DEPS = $(PIDLP_O:.o=.d) $(MOCK_O:.o=.d) $(STUBS_O:.o=.d) $(UNITY_O:.o=.d) \
        $(TEST_HELPERS_O:.o=.d) $(TEST_READ_O:.o=.d) $(TEST_WRITE_O:.o=.d) \
-       $(TEST_CONNECTION_O:.o=.d) $(TEST_RUNNER_O:.o=.d)
+       $(TEST_CONNECTION_O:.o=.d) $(TEST_APPINFO_O:.o=.d) $(TEST_RUNNER_O:.o=.d)
 
 TEST_BIN = $(BUILD_DIR)/test_pidlp
 
@@ -83,12 +85,15 @@ $(TEST_WRITE_O): $(TEST_WRITE) | $(BUILD_DIR)
 $(TEST_CONNECTION_O): $(TEST_CONNECTION) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
+$(TEST_APPINFO_O): $(TEST_APPINFO) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
 $(TEST_RUNNER_O): $(TEST_RUNNER) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
 $(TEST_BIN): $(PIDLP_O) $(MOCK_O) $(STUBS_O) $(UNITY_O) \
              $(TEST_HELPERS_O) $(TEST_READ_O) $(TEST_WRITE_O) \
-             $(TEST_CONNECTION_O) $(TEST_RUNNER_O)
+             $(TEST_CONNECTION_O) $(TEST_APPINFO_O) $(TEST_RUNNER_O)
 	$(CC) $(CFLAGS) $^ -o $@
 
 clean:

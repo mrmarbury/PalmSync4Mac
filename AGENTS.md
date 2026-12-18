@@ -14,10 +14,21 @@ Full ADP (Agentic Development Protocol) — the original 6-stage pipeline. AI is
 - NEVER skip the stop-and-escalate rule when encountering a contract gap
 - NEVER guess — flag gaps, propose options, wait for engineer decision
 - NEVER touch files outside the task scope (scope guardrails)
+- NEVER assume iOS APIs or semantics — macOS is the ONLY target platform and
+  always will be (engineer directive, 2026-12-01). Verify every Apple-side
+  fact against the macOS SDK headers (EventKit etc.), never against iOS
+  documentation or memory
 - ALWAYS run `mix format && mix credo --strict && mix compile && mix test` before reporting done
 - ALWAYS write comments as standalone human-readable prose that a developer understands 1 year later with ALL data needed (why, constraints, context) — NEVER mechanical trace tags like `# Contract: <module> — <clause>`; traceability lives in docs/contracts/, not in code comments
 - ALWAYS use `{:ok, result}` / `{:error, reason}` tuples (never raise on expected errors)
 - ALWAYS clean up resources: sockets, DB handles, pi_buffer, malloc'd strings
+- ALWAYS address the engineer in ASD-STE100 phrasing (the controlled law
+  language of the ADP skill): statements universally quantified where
+  applicable, every claim decidable, no slang, no metaphors, no undecidable
+  quality words (e.g. "clean", "elegant", "faithful", "sharp"). Laws follow
+  the full STE100 grammar: universally quantified, decidable, fast-path
+  checkable, enforcement location + failure mode inline. (Engineer
+  directive, 2026-12-18.)
 - ALWAYS reference the GitHub issue number in every commit message (e.g. a `Refs: #NN` trailer, or the number in subject/body) so the commit shows up on the issue timeline
 
 ## ADP Stage Awareness
@@ -106,14 +117,7 @@ Rocco (Hermes Agent on Discord) is the project memory and vault interface. The v
 
 **Rocco is internal-only:** never mention Rocco, writebacks, standing gates, the vault, or the Hermes workflow in public artifacts (PR descriptions, GitHub issues, comments). Those references belong in local contract files, `.trail/learnings/`, and Discord threads only.
 
-**Before BOUND stage (every ADP cycle):**
-- Ask Rocco via Discord: `[palm_sync_4_mac] context for <feature>`
-- Rocco delivers: ADP Transition status, relevant Decisions, LEARNINGS.md, wiki patterns
-
-**Before SPECIFY stage:**
-- Ask Rocco via Discord: `[palm_sync_4_mac] learnings and pitfalls for <module>`
-- Rocco delivers: project-specific pitfalls, patterns, and common mistakes from LEARNINGS.md
-- These feed the "Common pitfalls" section of contract sheets
+**No standing pre-stage asks (user decision 2026-12-01):** do NOT ask Rocco for context before BOUND, SPECIFY, or BUILD. The writeback after merge is the ONLY standing Rocco touchpoint of a cycle. Ask Rocco for context only when the user explicitly orders it. Vault knowledge reaches the cycle through the repo's own artifacts (docs/contracts/, docs/learnings.md, AGENTS.md) and through failures surfaced during BUILD/VERIFY.
 
 **After VERIFY/INTEGRATE (cycle complete):**
 - **Writeback trigger: merge.** Send the writeback to Rocco as soon as the PR/branch has been finally merged to main — no further signoff required (user decision 2026-11-06: the explicit "send it" confirmation is permanently waived). Still never preemptive: awaiting user review or an unmerged PR is not a trigger.

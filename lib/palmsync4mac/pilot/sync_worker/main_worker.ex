@@ -189,6 +189,16 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.MainWorker do
         Logger.info("-> #{mod}.#{fun}(#{inspect(args)}) completed successfully")
         run_queue(rest)
 
+      {:ok, summary} ->
+        # Sync workers report through the summary map (the converter's
+        # collectable warnings and per-event failure payloads) — logged
+        # here until a reporting UI exists.
+        Logger.info(
+          "-> #{mod}.#{fun}(#{inspect(args)}) completed with summary: #{inspect(summary)}"
+        )
+
+        run_queue(rest)
+
       {:error, reason} ->
         Logger.error("-> #{mod}.#{fun}(#{inspect(args)}) failed with reason: #{inspect(reason)}")
         run_queue(rest)

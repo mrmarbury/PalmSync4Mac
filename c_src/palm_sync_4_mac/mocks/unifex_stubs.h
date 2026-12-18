@@ -16,7 +16,9 @@
 typedef enum {
     RESULT_NONE = 0,
     RESULT_OK,
-    RESULT_ERROR
+    RESULT_ERROR,
+    RESULT_NOT_FOUND,
+    RESULT_MISSING
 } ResultKind;
 
 typedef struct {
@@ -26,6 +28,9 @@ typedef struct {
     int result;
     int db_handle;
     int rec_id;
+    int day_start_hour;
+    int day_end_hour;
+    int last_unique_id;
     uint64_t palm_date_time;
     char *message;
 } ResultData;
@@ -52,6 +57,7 @@ UNIFEX_TERM make_ok_term(int client_sd, int parent_sd, int result,
                          int db_handle, int rec_id, uint64_t palm_date_time);
 UNIFEX_TERM make_error_term(int client_sd, int parent_sd, int result,
                             const char *message);
+UNIFEX_TERM make_not_found_term(int client_sd);
 
 struct sys_info_t;
 struct pilot_user_t;
