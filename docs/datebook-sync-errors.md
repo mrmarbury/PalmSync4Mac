@@ -114,6 +114,15 @@ Typical causes:
 - **A yearly rule that does not simply repeat one fixed date** — for
   example "the third Monday of May", several months, or a day other than
   the event's own.
+- **A monthly rule that repeats day 29, 30 or 31 of the month** ("the
+  31st"), or **a yearly rule on February 29**. The Palm does not skip
+  the months that lack the day — it clamps to the month's last day — so
+  the device would show repeat occurrences on days the Apple series
+  does not have (for example a "31st of every month" series shows up on
+  the 30th, and on February's last day). The sync refuses the rule
+  rather than writing phantom occurrences. Day 1 through 28, and any
+  non-February-29 yearly date, sync normally. Support that mirrors the
+  Apple behavior exactly is planned as a follow-up ticket (#55).
 - **More than one repeat rule on a single event.** Apple Calendar's own UI
   never creates these, but events imported from foreign calendar files can
   carry them; the device has no way to hold a second rule.
@@ -124,9 +133,13 @@ Typical causes:
 
 **How to fix it:** Open the event in Apple Calendar, open the repeat
 customization, and re-create the rule in one of the five supported shapes
-above. For an event that came from an imported calendar file, the fastest
-fix is usually to delete the imported rule and re-enter it through Apple's
-UI — that guarantees a single, well-formed rule.
+above — for a monthly day-29/30/31 rule, move the event to a day the Palm
+can repeat cleanly (the 1st through the 28th, or a "first Monday"-style
+weekday rule); for a yearly February 29 event, move it to a fixed date the
+Palm can replay every year, or accept that it will not sync. For an event
+that came from an imported calendar file, the fastest fix is usually to
+delete the imported rule and re-enter it through Apple's UI — that
+guarantees a single, well-formed rule.
 
 ---
 

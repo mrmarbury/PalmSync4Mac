@@ -222,18 +222,35 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
   # selector combination — a different month, a different day, several
   # values, or any weekday entry — describes a date the device cannot
   # replay from the record and is refused.
+  #
+  # VERIFY ruling 1 (2026-12-18) refuses a February 29 base outright:
+  # the device replays the record's begin date and DateDB.c CLAMPS it to
+  # February 28 in non-leap years, so the device would show a phantom
+  # occurrence in every non-leap year while the Apple series, which only
+  # occurs in leap years, shows none. The day selectors already resolve
+  # against the base date above, so the refusal needs only the base
+  # itself. Apple-faithful support is ticketed as #55.
   defp family_fields(%{"frequency" => "yearly"} = rule, base, interval) do
+    if representable_yearly_base?(rule, base) do
+      {:ok, {:yearly, interval}}
+    else
+      :error
+    end
+  end
+
+  # The yearly shape check on its own because the clause family is the
+  # one with two compound conditions (month and day-of-month selectors
+  # resolving to the base date) plus the ruling-1 February 29 refusal.
+  defp representable_yearly_base?(rule, base) do
     months = rule["months"]
     month_days = rule["days_of_the_month"]
 
     months_base? = empty?(months) or (is_list(months) and months == [base.month])
     days_base? = empty?(month_days) or (is_list(month_days) and month_days == [base.day])
 
-    if empty?(rule["days_of_the_week"]) and months_base? and days_base? do
-      {:ok, {:yearly, interval}}
-    else
-      :error
-    end
+    feb29_base? = base.month == 2 and base.day == 29
+
+    not feb29_base? and empty?(rule["days_of_the_week"]) and months_base? and days_base?
   end
 
   # Any other frequency string — hourly, minutely (defensive: EventKit
@@ -254,11 +271,17 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
 
   defp monthly_by_day(_, _), do: :error
 
-  # Exactly one day of the month, 1..31. Months without that day simply
-  # have no occurrence (RFC BYMONTHDAY semantics — the Palm agrees by
-  # not matching). Negative values count from the month end in RFC terms
-  # and have no Palm form.
-  defp monthly_by_date([day], interval) when is_integer(day) and day in 1..31,
+  # Exactly one day of the month. VERIFY ruling 1 (2026-12-18) caps the
+  # representable days at 1..28: the Palm DateDB.c repeat paths do not
+  # SKIP a month that lacks the selected day — they CLAMP it to the
+  # month end — so a BYMONTHDAY=31 series would show phantom
+  # occurrences on the 30th (and on February's last day) that the Apple
+  # series, which skips those months, does not have. The rule is
+  # refused outright; future support that mirrors the Apple expansion
+  # is ticketed as #55. Days 1..28 exist in every month, February
+  # included, so they repeat without distortion. Negative values count
+  # from the month end in RFC terms and have no Palm form.
+  defp monthly_by_date([day], interval) when is_integer(day) and day in 1..28,
     do: {:ok, {:monthly_by_date, interval, day}}
 
   defp monthly_by_date(_, _), do: :error
@@ -412,8 +435,10 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
   defp occurrence_stream({:monthly_by_date, interval, day}, base) do
     month_stream(base, interval)
     |> Stream.map(fn {year, month} -> Date.new(year, month, day) end)
-    # Months too short for the selected day have no occurrence at all
-    # (BYMONTHDAY=31 skips February and the 30-day months).
+    # Days are capped at 28 by the representability split (VERIFY ruling
+    # 1), so every month on the grid can hold the selected day; the
+    # filter stays as drift defense — a malformed rule slipping a
+    # 29-31 past the gate produces no occurrence rather than a clamp.
     |> Stream.filter(&match?({:ok, _date}, &1))
     |> Stream.map(fn {:ok, date} -> date end)
     |> Stream.drop_while(&(Date.compare(&1, base) == :lt))
@@ -422,8 +447,10 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
   defp occurrence_stream({:yearly, interval}, base) do
     Stream.iterate(0, &(&1 + 1))
     |> Stream.map(&shift_years(base, &1 * interval))
-    # A year without the base date (a Feb 29 base in a non-leap year) has
-    # no occurrence; the series continues at the next candidate year.
+    # A February 29 base is refused outright (VERIFY ruling 1), so a
+    # year without the base date cannot reach this stream from a real
+    # rule; the filter stays as drift defense — a slipped Feb 29 base
+    # produces no occurrence in non-leap years rather than a clamp.
     |> Stream.filter(& &1)
   end
 
