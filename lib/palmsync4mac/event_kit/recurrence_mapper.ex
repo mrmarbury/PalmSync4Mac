@@ -581,13 +581,16 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
 
   defp zeroed_bitmap, do: [0, 0, 0, 0, 0, 0, 0]
 
-  # The DayOfMonthType layout is ordinal-slot major, weekday minor:
-  # FirstSun=1 .. FourthSat=28, LastSun=29 .. LastSat=35 (see the enum in
-  # PalmSync4Mac.Comms.Pidlp). The ordinal slots are First=0 through
-  # Fourth=3 and Last=4; the weekday slot is the Sun=0 bitmap index plus
-  # one.
-  defp day_of_month_type(-1, weekday), do: 4 * 7 + (weekday + 1)
-  defp day_of_month_type(ordinal, weekday), do: (ordinal - 1) * 7 + (weekday + 1)
+  # The DayOfMonthType layout is the wire layout of pi-datebook.h,
+  # which the Elixir enum mirrors exactly (dom1stSun=0 ..
+  # domLastSat=34, renumbered 0-based by the engineer's fix-d ruling
+  # of 2026-12-18): week-group major, weekday minor. The week groups
+  # are First=0 through Fourth=3 and Last=4, and the weekday slot is
+  # the Sunday=0 bitmap index the device decodes with byte % 7 — so
+  # the slot arithmetic below does no +1: ordinal weeks 1..4 map to
+  # groups 0..3 ((ordinal - 1) * 7) and Last maps to group 4 (28).
+  defp day_of_month_type(-1, weekday), do: 4 * 7 + weekday
+  defp day_of_month_type(ordinal, weekday), do: (ordinal - 1) * 7 + weekday
 
   ## Weekday helpers
 

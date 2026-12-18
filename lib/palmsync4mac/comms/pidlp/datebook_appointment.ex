@@ -61,17 +61,20 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
     # advDays }` is 0..2 and `enum repeatTypes` is 0..5 (repeatNone
     # through repeatYearly), matching this project's Elixir enums
     # exactly. For repeat_day the stored values are the Elixir
-    # DayOfMonthType values 1..35 (FirstSun=1 .. LastSat=35; the
-    # monthly-by-date family stores its day number 1..28, a subset of
-    # the same range). NOTE, flagged to the engineer (fix-c escalation,
-    # pre-existing on main, NOT changed here): the vendored C enum in
-    # pi-datebook.h numbers the SAME slots 0-based (dom1stSun=0 ..
-    # domLastSat=34) and the device decodes the byte as `dayOfMonth % 7`
-    # with 0=Sunday (DateDB.c UnDayOfMonth), so the Elixir 1-based values
-    # are off by one weekday on the wire — fixing that is a behavior
-    # change outside this typespec task; this field type records what the
-    # struct actually stores today so t() stays satisfiable and dialyzer
-    # keeps seeing the real write paths.
+    # DayOfMonthType slots 0..34 (FirstSun=0 .. LastSat=34) and the
+    # monthly-by-date family's day number 1..28 (capped by the
+    # ruling-1 refusal), a subset of the same range. The DayOfMonthType
+    # numbering MATCHES the wire because the engineer ruled on
+    # 2026-12-18 (task fix-d, Refs: #54) that the enum be renumbered
+    # 0-based to match pi-datebook.h exactly: the enum had been 1-based
+    # (FirstSun=1 .. LastSat=35), which wrote every monthly-by-day
+    # record one weekday off on the device — the device decodes the
+    # byte with its own arithmetic (DateDB.c UnDayOfMonth: weekday =
+    # byte % 7 with Sunday=0, week = byte / 7 with week 4 meaning the
+    # last) and byte 35 decoded as a fifth-week date the device never
+    # produces. The exhaustive device-oracle test
+    # (test/palmsync4mac/comms/pidlp/day_of_month_type_test.exs) now
+    # pins every slot against that decode.
     field(:alarm_advance_units, 0..2,
       default: AlarmAdvanceUnit.Minutes.value(),
       doc:
@@ -99,10 +102,10 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
       doc: "Repeat frequency, i.e. how many times to repeat. Default is 0"
     )
 
-    field(:repeat_day, 1..35,
+    field(:repeat_day, 0..34,
       default: DayOfMonthType.FirstSun.value(),
       doc:
-        "Repeat day as its integer wire value: the DayOfMonthType ordinal-weekday slots 1..35 (FirstSun=1 .. LastSat=35); the monthly-by-date family stores its day number 1..28, a subset. Default is FirstSun"
+        "Repeat day as its integer wire value: the DayOfMonthType ordinal-weekday slots 0..34 (FirstSun=0 .. LastSat=34, matching the device's own decode); the monthly-by-date family stores its day number 1..28, a subset. Default is FirstSun"
     )
 
     field(:repeat_days, list(non_neg_integer()),
