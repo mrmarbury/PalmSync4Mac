@@ -29,6 +29,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   alias PalmSync4Mac.Dlp.OpenDbMode
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
   alias PalmSync4Mac.Entity.SyncStatus.EkCalendarDatebookSyncStatus
+  alias PalmSync4Mac.EventKit.RecurrenceMapper
   alias PalmSync4Mac.Utils.Iso88591
   alias PalmSync4Mac.Utils.TMTime
 
@@ -147,13 +148,53 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   # device. The sync_expired flag (see its DANGEROUS FLAG documentation in
   # config/config.exs — testing and edge cases only) returns every event
   # regardless of date.
+  #
+  # For a push candidate that carries a recurrence rule, the candidate's
+  # end date under this law is the RULE's repeat end (amend f227c4b,
+  # VERIFY ruling 2, 2026-12-18): the UNTIL date, the computed COUNT end,
+  # or the device horizon 2031-12-31 when the rule has no end. A collapsed
+  # series row keeps the instants of one fetched occurrence, so windowing
+  # on the stored end instant would exclude a synced series permanently
+  # once that instant passes — occurrence deletes and rule edits would
+  # never re-write the device record.
+  #
+  # A rule the mapper cannot classify has no computable repeat end; it
+  # falls to the law's no-end case (the device horizon) and stays in the
+  # window, so the converter's branch-1.2 refusal collectable keeps
+  # surfacing instead of the candidate silently vanishing behind the
+  # window. Interpretation flagged for VERIFY.
   defp apply_sync_window(events) do
     if Application.get_env(:palm_sync_4_mac, :sync_expired, false) do
       events
     else
       now = DateTime.utc_now()
-      Enum.filter(events, &(DateTime.compare(&1.end_date, now) != :lt))
+      Enum.filter(events, &in_window?(&1, now))
     end
+  end
+
+  # The rule-less candidate keeps the plain instant comparison.
+  defp in_window?(%CalendarEvent{recurrence_rule: nil} = event, now) do
+    DateTime.compare(event.end_date, now) != :lt
+  end
+
+  # The rule-carrying candidate windows on the rule's repeat end. Both the
+  # rule's base (the event's begin) and the window's "today" come from the
+  # Mac-local broken-down time — the same TMTime frame the converter
+  # derives every span date from (the E2 resolution) — so the date
+  # comparison is like for like.
+  defp in_window?(%CalendarEvent{recurrence_rule: rule} = event, now) when is_map(rule) do
+    case RecurrenceMapper.repeat_end(rule, device_local_date(event.start_date)) do
+      {:ok, repeat_end} ->
+        Date.compare(repeat_end, device_local_date(now)) != :lt
+
+      :unrepresentable ->
+        true
+    end
+  end
+
+  defp device_local_date(%DateTime{} = instant) do
+    tm = TMTime.unix_to_tm(DateTime.to_unix(instant))
+    Date.new!(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
   end
 
   # The deletion law's push exclusion: a deleted event is never a push

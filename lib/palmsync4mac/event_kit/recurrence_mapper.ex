@@ -113,6 +113,37 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
     end
   end
 
+  @doc """
+  The sync-window repeat end of one stored recurrence rule from its base
+  date: the UNTIL date, the computed COUNT end, or 2031-12-31 (the device
+  horizon) when the rule has no end. This is the amended sync-window law's
+  single query into the mapper (VERIFY ruling 2, 2026-12-18): a push
+  candidate that carries a rule windows on this date instead of its stored
+  end instant, because a collapsed series row keeps the instants of one
+  fetched occurrence and the instant passes while the rule still repeats.
+  It runs on the same family arithmetic and the same end machinery
+  `classify/3` writes to the device — one expansion engine, never a second
+  one. A rule the mapper cannot classify answers `:unrepresentable`
+  (the convention `occurrence_dates/3` set): the caller treats that as
+  "no computable end" — the law's no-end case — rather than guessing.
+  """
+  @spec repeat_end(map(), Date.t()) :: {:ok, Date.t()} | :unrepresentable
+  def repeat_end(rule, base) when is_map(rule) and is_struct(base, Date) do
+    with {:ok, family} <- representable_family(rule, base),
+         # The headline below is only ever baked into warnings this call
+         # discards: the converter reports the clamps to the user when it
+         # classifies the same rule for writing.
+         {:ok, forever?, repeat_end, _warnings} <- end_fields(rule, base, family, "") do
+      # A forever rule is the law's "no end" case: the window horizon is
+      # the last date the device can hold. end_fields answers forever with
+      # the base date (the field form the device record needs), so the
+      # translation to the horizon happens here, at the window boundary.
+      if forever?, do: {:ok, @device_max}, else: {:ok, repeat_end}
+    else
+      :error -> :unrepresentable
+    end
+  end
+
   ## Representability — decision tree branch 1.1 vs 1.2
 
   # The rule families the Date Book can hold. The interval travels inside
