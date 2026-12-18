@@ -531,6 +531,36 @@ final class CalendarEventsTests: XCTestCase {
         return events[0]
     }
 
+    /// Runs getCalendarEvents over the given events and returns one payload
+    /// dictionary per event, in fetch order. Used by tests that pin
+    /// cross-occurrence payload shape (e.g. the unmodified-occurrence shape,
+    /// where two simulated occurrences must serialize against each other).
+    func payloadsForEvents(_ events: [EKEvent]) async -> [[String: Any]] {
+        mockStore.shouldGrantAccess = true
+        let cal = EKCalendar(for: .event, eventStore: mockStore)
+        cal.title = "Work"
+        mockStore.mockCalendars = [cal]
+        for event in events {
+            event.calendar = cal
+        }
+        mockStore.mockEvents = events
+
+        let output = await withCapturedOutput {
+            await getCalendarEvents(days: 7, calendar: "Work", requestId: 1)
+        }
+
+        guard let jsonData = output.data(using: .utf8),
+              let jsonObject = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let list = jsonObject["events"] as? [[String: Any]]
+        else {
+            XCTFail("JSON parsing failed. Output: \(output)")
+            return []
+        }
+        XCTAssertEqual(list.count, events.count,
+                       "expected \(events.count) event(s), got \(list.count)")
+        return list
+    }
+
     func makeTimedEvent() -> EKEvent {
         let event = EKEvent(eventStore: mockStore)
         event.title = "Timed"
@@ -900,6 +930,65 @@ final class CalendarEventsTests: XCTestCase {
         XCTAssertEqual(rule?["count"] as? Int, 3)
     }
 
+    func testCanonicalRecurrenceRuleObjectKeySetIsExactlyTheContractShape() {
+        // The Elixir side compares the whole serialized rule object with
+        // is_distinct_from in its stored-rule upsert condition. Any key that
+        // enters the canonical object outside this pinned set — whether
+        // from a future edit here or from an SDK change surfacing a new
+        // rule field someone wires in — changes the comparison result for
+        // every synced event without any test at the value level noticing.
+        // Set equality over the literal contract key set is what catches
+        // that: an unexpected EXTRA key makes the sets unequal and fails
+        // this test, as does a missing or renamed key. Both a never-ending
+        // rule (count/until null paths) and a count-ended rule must produce
+        // the identical shape.
+        //
+        // The rules are serialized directly as EKRecurrenceRule objects,
+        // NOT read back through an EKEvent: the recurrenceRules setter does
+        // not guarantee array order or object identity on read-back
+        // (scratch-verified: a [daily, weekly] array set on an event read
+        // back with the weekly rule first, as fresh copies), and any test
+        // that reaches through the event would then depend on that
+        // unspecified ordering. The canonical serializer takes the rule
+        // object itself, so the shape is pinned at the rule level.
+        let neverEnding = EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil)
+        let countEnded = EKRecurrenceRule(
+            recurrenceWith: .weekly, interval: 2,
+            daysOfTheWeek: [EKRecurrenceDayOfWeek(dayOfTheWeek: .monday, weekNumber: 0)],
+            daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil,
+            daysOfTheYear: nil, setPositions: nil,
+            end: EKRecurrenceEnd(occurrenceCount: 3))
+
+        let contractKeys: Set<String> = [
+            "frequency", "interval", "days_of_the_week", "days_of_the_month",
+            "days_of_the_year", "weeks_of_the_year", "months", "set_positions",
+            "count", "until",
+        ]
+
+        for rule in [neverEnding, countEnded] {
+            let payload = canonicalRecurrenceRulePayload(for: rule, timeZone: TimeZone.current)
+            guard let object = payload as? [String: Any] else {
+                XCTFail("canonical rule payload is not an object: \(payload)")
+                continue
+            }
+            XCTAssertEqual(Set(object.keys), contractKeys,
+                           "key drift in canonical rule object for frequency \(String(describing: object["frequency"])) — extra or missing keys break the Elixir stored-rule is_distinct_from upsert comparison")
+        }
+
+        // The nested days_of_the_week entries feed the same comparison and
+        // are pinned to their literal shape as well.
+        let weeklyPayload = canonicalRecurrenceRulePayload(for: countEnded,
+                                                           timeZone: TimeZone.current) as! [String: Any]
+        let entries = weeklyPayload["days_of_the_week"] as? [[String: Any]]
+        XCTAssertEqual(entries?.count, 1)
+        if let entry = entries?.first {
+            XCTAssertEqual(Set(entry.keys), ["week", "day"],
+                           "day-entry key drift: \(entry)")
+        } else {
+            XCTFail("days_of_the_week did not serialize an entry")
+        }
+    }
+
     // MARK: - Series-Exception Payload Tests (E1 AMEND, #54)
     //
     // The amended "Series exceptions on the Apple side" law derives
@@ -969,5 +1058,79 @@ final class CalendarEventsTests: XCTestCase {
                       "occurrence_date key missing from payload")
         XCTAssertTrue(payload?["occurrence_date"] is NSNull,
                       "expected null, got: \(payload?["occurrence_date"] ?? "nil")")
+    }
+
+    func testPayloadUnmodifiedOccurrencesShareIdentifierAndCarryRuleAndOccurrenceDate() async {
+        // The E1 probe (result-mobile-probe-e1-01) measured that UNMODIFIED
+        // occurrences of one series fetch as separate EKEvent objects that
+        // all share the ONE series eventIdentifier (39 occurrences, 1
+        // distinct identifier) and that each unmodified occurrence reports
+        // isDetached false. EKEvent.h states occurrenceDate equals the
+        // start date for occurrences unmodified from the series. This test
+        // simulates two occurrences of one series and pins the payload
+        // shape the Elixir exception-date derivation must be able to rely
+        // on for the NOT-detached case: identical apple_event_id across
+        // occurrences (the bare series identifier — no /RID= suffix),
+        // is_detached false, occurrence_date serialized for each occurrence
+        // (equal to its own start_date, so the exception-date derivation
+        // sees the slot), and the recurrence rule present on both.
+        let seriesId = "033259E0-F8CB-4A0F-BAB2-5D8485394565:42BB230B-B293-450F-98E9-B684DAC52BFD"
+        let firstSlot = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let secondSlot = firstSlot.addingTimeInterval(86400)
+
+        let first = makeMockDetachedEvent(store: mockStore, identifier: seriesId,
+                                          isDetached: false, occurrenceDate: firstSlot)
+        first.title = "E1 Probe Series"
+        first.startDate = firstSlot
+        first.endDate = firstSlot.addingTimeInterval(3600)
+        first.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil)]
+
+        let second = makeMockDetachedEvent(store: mockStore, identifier: seriesId,
+                                            isDetached: false, occurrenceDate: secondSlot)
+        second.title = "E1 Probe Series"
+        second.startDate = secondSlot
+        second.endDate = secondSlot.addingTimeInterval(3600)
+        second.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil)]
+
+        let payloads = await payloadsForEvents([first, second])
+        guard payloads.count == 2 else { return }
+
+        XCTAssertEqual(payloads[0]["apple_event_id"] as? String, seriesId)
+        XCTAssertEqual(payloads[1]["apple_event_id"] as? String, seriesId)
+        XCTAssertFalse((payloads[0]["apple_event_id"] as? String)?.contains("/RID=") ?? true)
+        XCTAssertFalse((payloads[1]["apple_event_id"] as? String)?.contains("/RID=") ?? true)
+
+        XCTAssertEqual(payloads[0]["is_detached"] as? Bool, false)
+        XCTAssertEqual(payloads[1]["is_detached"] as? Bool, false)
+
+        XCTAssertEqual(payloads[0]["occurrence_date"] as? String,
+                       ISO8601DateFormatter().string(from: firstSlot))
+        XCTAssertEqual(payloads[1]["occurrence_date"] as? String,
+                       ISO8601DateFormatter().string(from: secondSlot))
+
+        let rule1 = payloads[0]["recurrence_rule"] as? [String: Any]
+        let rule2 = payloads[1]["recurrence_rule"] as? [String: Any]
+        XCTAssertNotNil(rule1, "unmodified occurrence must carry the series rule")
+        XCTAssertNotNil(rule2, "unmodified occurrence must carry the series rule")
+        XCTAssertEqual(rule1?["frequency"] as? String, "daily")
+        XCTAssertEqual(rule2?["frequency"] as? String, "daily")
+    }
+
+    func testPayloadAppleEventIdEmptyStringWhenIdentifierNil() async {
+        // apple_event_id serializes as "" when EventKit reports no
+        // identifier (EKEvent.eventIdentifier is null_unspecified in
+        // EKEvent.h, so a nil return is representable). The
+        // makeMockDetachedEvent factory reproduces that case; the payload
+        // must keep the long-standing ""-not-null convention, which the
+        // Elixir side treats as "no upstream identifier to link against".
+        let event = makeMockDetachedEvent(store: mockStore, identifier: nil,
+                                          isDetached: false, occurrenceDate: nil)
+        event.title = "No identifier"
+        event.startDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        event.endDate = event.startDate.addingTimeInterval(3600)
+
+        let payload = await payloadForFirstEvent(event)
+        XCTAssertEqual(payload?["apple_event_id"] as? String, "",
+                       "nil identifier must serialize as the empty string, not null")
     }
 }
