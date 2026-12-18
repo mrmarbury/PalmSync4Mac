@@ -145,6 +145,24 @@ guarantees a single, well-formed rule.
 
 ## Warnings
 
+### `:unfiled_fallback`
+
+**What happened:** The event synced, but it landed in the device's
+**Unfiled** category instead of a category matching its Apple calendar.
+
+**Why it appears:** The Palm reserves exactly 16 category slots per
+calendar database, and every one of them was already taken — the sync had
+no free slot to create a category for the event's Apple calendar. Writing
+the record under Unfiled keeps it on the device; this warning is what
+makes the fallback visible.
+
+**How to fix it:** Free a device category slot: delete or rename a
+category you no longer need (in the Palm's calendar application, or
+during a sync through this app's category handling). The next sync then
+creates a category for the Apple calendar, and the event's category
+corrects on its next edit. Until a slot is freed, further events from the
+same calendar also land in Unfiled with this same warning.
+
 ### `:lossy_substitution`
 
 **What happened:** The event synced, but some characters in its text could

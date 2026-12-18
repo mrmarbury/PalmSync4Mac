@@ -557,10 +557,12 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
         []
       end
 
-    {id, categories} = category_id_for(name, event, categories)
-    {id, warnings, categories}
+    {id, fallback_warnings, categories} = category_id_for(name, event, categories)
+    {id, warnings ++ fallback_warnings, categories}
   end
 
+  # Returns the category id, the fallback warning (empty except in the
+  # no-free-slot case), and the threaded category state.
   defp category_id_for(name, event, %{cache: cache} = categories) do
     matched = match_slot(categories.slots, name)
     free = free_slot(categories.slots)
@@ -570,33 +572,38 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
         # A calendar with no name cannot hold a category slot — an empty
         # slot name is indistinguishable from a free slot on the device.
         # Only reachable through port drift; Unfiled keeps the record
-        # truthful rather than corrupting the block.
+        # truthful rather than corrupting the block. Drift-only, so the
+        # Logger warning alone carries it.
         Logger.warning(
           "Calendar of #{inspect(event.title)} carries no name; writing the record as Unfiled"
         )
 
-        {0, categories}
+        {0, [], categories}
 
       Map.has_key?(cache, name) ->
-        {Map.fetch!(cache, name), categories}
+        {Map.fetch!(cache, name), [], categories}
 
       matched != nil ->
-        {matched.id, %{categories | cache: Map.put(cache, name, matched.id)}}
+        {matched.id, [], %{categories | cache: Map.put(cache, name, matched.id)}}
 
       free != nil ->
         # free_slot yields {existing, index}.
-        create_category(elem(free, 1), name, categories)
+        {id, categories} = create_category(elem(free, 1), name, categories)
+        {id, [], categories}
 
       true ->
-        # The law's fallback: all 16 slots taken — write Unfiled and log
-        # a warning (a Logger warning per the law's letter, not a summary
-        # collectable).
+        # The law's fallback: all 16 slots taken — write Unfiled, log a
+        # warning, AND return the collectable :unfiled_fallback warning
+        # carrying the full event (VERIFY ruling 5, 2026-12-18: a UI will
+        # exist; the user must see that the event landed in Unfiled and
+        # why — an event in Unfiled with no user-visible cause is the
+        # law's failure shape). The Logger warning stays.
         Logger.warning(
           "No free category slot for the calendar of #{inspect(event.title)} " <>
             "(#{inspect(name)}); writing the record as Unfiled"
         )
 
-        {0, categories}
+        {0, [%{flag: :unfiled_fallback, event: event}], categories}
     end
   end
 
