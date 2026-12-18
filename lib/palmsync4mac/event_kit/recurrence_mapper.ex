@@ -281,6 +281,15 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
     end
   end
 
+  # Any other frequency string — hourly, minutely (defensive: EventKit
+  # cannot produce them through its rule initializers, but imported
+  # calendar files could), or an unrecognized value — has no Date Book
+  # repeat type. This clause also catches a rule without a frequency key.
+  # It closes the family_fields/3 group: an ungrouped second definition
+  # of the same name/arity emits a compile warning and leaves room for a
+  # future clause to slip in between the two groups unnoticed.
+  defp family_fields(_rule, _base, _interval), do: :error
+
   # The yearly shape check on its own because the clause family is the
   # one with two compound conditions (month and day-of-month selectors
   # resolving to the base date) plus the ruling-1 February 29 refusal.
@@ -295,12 +304,6 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapper do
 
     not feb29_base? and empty?(rule["days_of_the_week"]) and months_base? and days_base?
   end
-
-  # Any other frequency string — hourly, minutely (defensive: EventKit
-  # cannot produce them through its rule initializers, but imported
-  # calendar files could), or an unrecognized value — has no Date Book
-  # repeat type. This clause also catches a rule without a frequency key.
-  defp family_fields(_rule, _base, _interval), do: :error
 
   # The ordinal semantics are EKRecurrenceDayOfWeek.weekNumber, verified
   # against the macOS EventKit headers by the Swift port task (not assumed
