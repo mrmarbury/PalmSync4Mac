@@ -291,26 +291,29 @@ void test_write_app_info_requires_sixteen_slots(void) {
     TEST_ASSERT_EQUAL(0, mock_state.dlp_WriteAppBlock_call_count);
 }
 
-void test_write_app_info_truncates_long_names(void) {
+void test_write_app_info_refuses_long_names(void) {
     UnifexEnv env;
     category_slot slots[16];
-    build_mock_app_block();
     build_category_slots(slots);
-    /* 15 characters is the device's per-slot limit (plus the null); a
-     * longer name arrives intact to the NIF and must be cut, never
-     * overflow the 16-byte slot. */
-    slots[2].name = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd";
+    /* 15 name bytes plus the null is the device slot. Elixir is the only
+     * cut site — the worker trims every encoded name to 15 bytes before
+     * the call — so a longer name reaching the NIF is a caller defect.
+     * It must be refused by name BEFORE any device I/O: a silent clamp
+     * would write a name the user never typed (VERIFY ruling 3,
+     * 2026-12-18). */
+    slots[2].name = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"; /* 30 bytes */
 
     mock_state.dlp_ReadAppBlock_return = 0;
     mock_state.dlp_WriteAppBlock_return = 0;
 
     UNIFEX_TERM result = write_app_info(&env, 42, 7, slots, 16, 9);
 
-    TEST_ASSERT_EQUAL(RESULT_OK, result_recorder.last_result.data.kind);
-    TEST_ASSERT_EQUAL_MEMORY("ABCDEFGHIJKLMNO",
-        &mock_state.captured_written_app_block[CAT_NAMES_OFF + 32], 15);
-    TEST_ASSERT_EQUAL_HEX8(0,
-        mock_state.captured_written_app_block[CAT_NAMES_OFF + 32 + 15]);
+    TEST_ASSERT_EQUAL(RESULT_ERROR, result_recorder.last_result.data.kind);
+    TEST_ASSERT_NOT_NULL(result_recorder.last_result.data.message);
+    /* Refused before any device I/O — the device block is never read,
+     * so nothing can be written back with a mangled name. */
+    TEST_ASSERT_EQUAL(0, mock_state.dlp_ReadAppBlock_call_count);
+    TEST_ASSERT_EQUAL(0, mock_state.dlp_WriteAppBlock_call_count);
 }
 
 void test_write_app_info_read_error(void) {

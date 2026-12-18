@@ -92,7 +92,7 @@ extern void test_read_app_info_error(void);
 extern void test_read_app_info_block_too_short_is_error(void);
 extern void test_write_app_info_round_trip_preserves_tail(void);
 extern void test_write_app_info_requires_sixteen_slots(void);
-extern void test_write_app_info_truncates_long_names(void);
+extern void test_write_app_info_refuses_long_names(void);
 extern void test_write_app_info_read_error(void);
 extern void test_write_app_info_write_error(void);
 
@@ -197,7 +197,7 @@ int main(void) {
     RUN_TEST(test_read_app_info_block_too_short_is_error);
     RUN_TEST(test_write_app_info_round_trip_preserves_tail);
     RUN_TEST(test_write_app_info_requires_sixteen_slots);
-    RUN_TEST(test_write_app_info_truncates_long_names);
+    RUN_TEST(test_write_app_info_refuses_long_names);
     RUN_TEST(test_write_app_info_read_error);
     RUN_TEST(test_write_app_info_write_error);
 
