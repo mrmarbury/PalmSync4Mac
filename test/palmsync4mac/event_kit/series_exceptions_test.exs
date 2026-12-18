@@ -33,18 +33,10 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptionsTest do
   @interval 13
   @series_id "SER-111"
 
-  @daily %{
-    "frequency" => "daily",
-    "interval" => 1,
-    "days_of_the_week" => [],
-    "days_of_the_month" => [],
-    "days_of_the_year" => [],
-    "weeks_of_the_year" => [],
-    "months" => [],
-    "set_positions" => [],
-    "count" => nil,
-    "until" => nil
-  }
+  # The canonical rule object, owned by PalmSync4Mac.TestSupport (the
+  # shared fixture surface) — this attribute keeps the test bodies
+  # reading as fixtures while the shape has one owner.
+  @daily PalmSync4Mac.TestSupport.rule()
 
   setup do
     :ok = Sandbox.checkout(PalmSync4Mac.Repo)

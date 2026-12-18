@@ -83,24 +83,11 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointmentTest do
     do: {appointment.alarm, appointment.alarm_advance, appointment.alarm_advance_units}
 
   # The canonical single-rule object exactly as the Swift port serializes
-  # it; the recurrence tests override from this base.
-  defp rule(overrides \\ %{}) do
-    Map.merge(
-      %{
-        "frequency" => "daily",
-        "interval" => 1,
-        "days_of_the_week" => [],
-        "days_of_the_month" => [],
-        "days_of_the_year" => [],
-        "weeks_of_the_year" => [],
-        "months" => [],
-        "set_positions" => [],
-        "count" => nil,
-        "until" => nil
-      },
-      overrides
-    )
-  end
+  # it; the recurrence tests override from this base. The fixture itself
+  # is the shared PalmSync4Mac.TestSupport.rule/1 — one owner across the
+  # suite. Both arities import because the default argument defines
+  # rule/0 alongside rule/1.
+  import PalmSync4Mac.TestSupport, only: [rule: 0, rule: 1]
 
   # A %TM{} at midnight of the given date — the shape the converter must
   # use for repeat ends and exception dates (tm_mon 0-based, tm_year since

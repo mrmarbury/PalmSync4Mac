@@ -490,25 +490,10 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
     end
 
     # The canonical rule object exactly as the Swift port serializes it,
-    # local to this describe because the amended window tests are the
-    # only consumers here.
-    defp rule(overrides \\ %{}) do
-      Map.merge(
-        %{
-          "frequency" => "daily",
-          "interval" => 1,
-          "days_of_the_week" => [],
-          "days_of_the_month" => [],
-          "days_of_the_year" => [],
-          "weeks_of_the_year" => [],
-          "months" => [],
-          "set_positions" => [],
-          "count" => nil,
-          "until" => nil
-        },
-        overrides
-      )
-    end
+    # owned by the shared PalmSync4Mac.TestSupport fixture surface; the
+    # amended window tests override from it. Both arities import because
+    # the default argument defines rule/0 alongside rule/1.
+    import PalmSync4Mac.TestSupport, only: [rule: 0, rule: 1]
 
     defp create_series_event(id, recurrence_rule, start_date, end_date) do
       CalendarEvent
@@ -1724,18 +1709,10 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
   @e2e_interval 13
   @e2e_series_id "E2E-SER-777"
 
-  @e2e_daily %{
-    "frequency" => "daily",
-    "interval" => 1,
-    "days_of_the_week" => [],
-    "days_of_the_month" => [],
-    "days_of_the_year" => [],
-    "weeks_of_the_year" => [],
-    "months" => [],
-    "set_positions" => [],
-    "count" => nil,
-    "until" => nil
-  }
+  # The canonical rule object, owned by the shared PalmSync4Mac.TestSupport
+  # fixture surface — the attribute keeps the E2E payloads reading as
+  # fixtures while the shape has one owner.
+  @e2e_daily PalmSync4Mac.TestSupport.rule()
 
   defp e2e_at_utc(%Date{} = date, hour) do
     {:ok, naive} = NaiveDateTime.new(date, Time.new!(hour, 0, 0))

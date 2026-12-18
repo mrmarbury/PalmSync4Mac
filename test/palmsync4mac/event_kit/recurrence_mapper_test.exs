@@ -28,25 +28,11 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
   # facts so the weekday arithmetic in the expectations is checkable by hand.
   @base_monday ~D[2026-11-30]
 
-  # The canonical rule object exactly as the Swift port serializes it: fixed
-  # literal keys, absent parts as nil. Every fixture overrides from this.
-  defp rule(overrides \\ %{}) do
-    Map.merge(
-      %{
-        "frequency" => "daily",
-        "interval" => 1,
-        "days_of_the_week" => [],
-        "days_of_the_month" => [],
-        "days_of_the_year" => [],
-        "weeks_of_the_year" => [],
-        "months" => [],
-        "set_positions" => [],
-        "count" => nil,
-        "until" => nil
-      },
-      overrides
-    )
-  end
+  # The canonical rule fixture is the shared PalmSync4Mac.TestSupport.rule/1
+  # (one owner, defined with the port serialization contract); every
+  # fixture below overrides from it. Both arities import because the
+  # default argument defines rule/0 alongside rule/1.
+  import PalmSync4Mac.TestSupport, only: [rule: 0, rule: 1]
 
   defp byday(week, day), do: %{"week" => week, "day" => day}
 
