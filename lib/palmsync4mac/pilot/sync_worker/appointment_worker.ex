@@ -34,6 +34,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   alias PalmSync4Mac.Entity.SyncStatus.EkCalendarDatebookSyncStatus
   alias PalmSync4Mac.EventKit.RecurrenceMapper
   alias PalmSync4Mac.Utils.Iso88591
+  alias PalmSync4Mac.Utils.TmDate
   alias PalmSync4Mac.Utils.TMTime
 
   # The device database law's one rule: Palm OS 5.2 and newer keep the
@@ -196,8 +197,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
   end
 
   defp device_local_date(%DateTime{} = instant) do
-    tm = TMTime.unix_to_tm(DateTime.to_unix(instant))
-    Date.new!(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    instant |> DateTime.to_unix() |> TMTime.unix_to_tm() |> TmDate.date_of()
   end
 
   # The deletion law's push exclusion: a deleted event is never a push
@@ -692,7 +692,7 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorker do
     event.start_date
     |> DateTime.to_unix()
     |> TMTime.unix_to_tm()
-    |> then(&Date.new!(&1.tm_year + 1900, &1.tm_mon + 1, &1.tm_mday))
+    |> TmDate.date_of()
   end
 
   defp empty_summary, do: %{warnings: [], failed: []}

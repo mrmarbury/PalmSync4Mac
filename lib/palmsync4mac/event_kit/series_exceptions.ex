@@ -74,6 +74,7 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
 
   alias PalmSync4Mac.Entity.EventKit.CalendarEvent
   alias PalmSync4Mac.EventKit.RecurrenceMapper
+  alias PalmSync4Mac.Utils.TmDate
   alias PalmSync4Mac.Utils.TMTime
 
   # The observed macOS encoding of a detached occurrence's identifier:
@@ -129,7 +130,7 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
     DateTime.utc_now()
     |> DateTime.to_unix()
     |> TMTime.unix_to_tm()
-    |> then(&Date.new!(&1.tm_year + 1900, &1.tm_mon + 1, &1.tm_mday))
+    |> TmDate.date_of()
   end
 
   ## Detached events — the edited-occurrence source
@@ -309,7 +310,7 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
   ## Local dates (the E2 resolution — Mac system timezone, never raw UTC)
 
   defp local_date_of_dt(%DateTime{} = dt),
-    do: dt |> DateTime.to_unix() |> TMTime.unix_to_tm() |> date_of_tm()
+    do: dt |> DateTime.to_unix() |> TMTime.unix_to_tm() |> TmDate.date_of()
 
   # A payload instant string to its Mac-local date. Date-only strings
   # (drift) parse as themselves; anything unparseable is no signal.
@@ -317,7 +318,7 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
 
   defp local_date(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
-      {:ok, dt, _offset} -> dt |> DateTime.to_unix() |> TMTime.unix_to_tm() |> date_of_tm()
+      {:ok, dt, _offset} -> dt |> DateTime.to_unix() |> TMTime.unix_to_tm() |> TmDate.date_of()
       {:error, _} -> Date.from_iso8601(value) |> ok_or_nil()
     end
   end
@@ -326,7 +327,4 @@ defmodule PalmSync4Mac.EventKit.SeriesExceptions do
 
   defp ok_or_nil({:ok, date}), do: date
   defp ok_or_nil({:error, _}), do: nil
-
-  defp date_of_tm(tm),
-    do: Date.new!(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
 end

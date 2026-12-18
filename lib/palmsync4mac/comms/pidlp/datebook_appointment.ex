@@ -15,6 +15,7 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   alias PalmSync4Mac.EventKit.RecurrenceMapper
   alias PalmSync4Mac.Utils.AlarmPicker
   alias PalmSync4Mac.Utils.Iso88591
+  alias PalmSync4Mac.Utils.TmDate
   alias PalmSync4Mac.Utils.TMTime
 
   # The device's date word holds 1904 through 2031 (7 bits of year counted
@@ -211,8 +212,8 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
     # shift every all-day span by a day.
     begin_tm = TMTime.unix_to_tm(DateTime.to_unix(event.start_date))
     end_tm = TMTime.unix_to_tm(DateTime.to_unix(event.end_date))
-    base_date = date_of_tm(begin_tm)
-    end_date = date_of_tm(end_tm)
+    base_date = TmDate.date_of(begin_tm)
+    end_date = TmDate.date_of(end_tm)
 
     with :ok <- check_base_range(event, base_date),
          :ok <- check_day_frame(event, ctx),
@@ -583,9 +584,6 @@ defmodule PalmSync4Mac.Comms.Pidlp.DatebookAppointment do
   # 1900 — the C struct tm convention, enforced by the TM struct).
   defp date_to_tm(%Date{} = date),
     do: %TM{tm_year: date.year - 1900, tm_mon: date.month - 1, tm_mday: date.day}
-
-  defp date_of_tm(%TM{} = tm),
-    do: Date.new!(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
 
   defp seconds_of_day(%TM{} = tm), do: tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec
 end
