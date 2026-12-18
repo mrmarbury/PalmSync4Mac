@@ -250,8 +250,14 @@ func dayOfWeekCode(_ weekday: EKWeekday) -> String {
 ///   - "frequency": the four EKRecurrenceFrequency values map to lowercase
 ///     strings. EventKit guarantees exactly these four (the enum has no other
 ///     cases), so the switch is exhaustive.
-///   - "interval": EventKit guarantees a positive integer (rules cannot be
-///     constructed with interval 0 or negative values).
+///   - "interval": the port serializes rule.interval exactly as EventKit
+///     reports it, without validation of its own. The macOS SDK header
+///     (EKRecurrenceRule.h, initRecurrenceWithFrequency:interval:end: and
+///     the designated initializer) documents exactly one fact about the
+///     interval: passing zero to a rule constructor raises an exception.
+///     The header states nothing about negative values, so no documented
+///     guarantee of a positive integer exists for a rule read back from a
+///     calendar, and the port relies on none.
 ///   - "firstDayOfTheWeek" is deliberately NOT serialized: it only affects
 ///     weekly expansion order and the Palm device has no concept of it.
 ///   - Selector lists: EventKit returns nil for selectors not valid for the
