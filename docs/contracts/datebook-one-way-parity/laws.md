@@ -58,7 +58,20 @@ How to read this file:
 ### Sync window
 
 - By default, the system must not push an event whose end date is in the
-  past. When the sync runs with sync_expired set to true, the system pushes
+  past. For a push candidate that carries a recurrence rule, the
+  candidate's end date under this law is the rule's repeat end: the
+  UNTIL date, the computed COUNT end, or 2031-12-31 when the rule has no
+  end. For every other candidate, the end date is the event's own end
+  date. (Engineer decision, VERIFY ruling 2026-12-18: the stored end
+  instant of a series row comes from one fetched occurrence; without this
+  clause the window excludes a synced series permanently once that
+  instant passes, and occurrence deletes and series edits never
+  re-write the device record. Enforced: AppointmentWorker
+  apply_sync_window via the recurrence mapper's repeat-end function.
+  Failure shape: a synced recurring series that stops receiving device
+  re-writes while its rule can still produce occurrences inside the
+  device horizon.) When the sync runs with sync_expired set to true, the
+  system pushes
   all events regardless of date. The documentation of sync_expired must
   state that it is a dangerous flag, for testing and for edge cases only:
   a full push can fill the memory of the device, because the window exists
@@ -83,7 +96,10 @@ How to read this file:
   system must keep the join row, and the next sync retries the delete.
   (Enforced: AppointmentWorker deletion pass + the new delete_record NIF.
   Failure shape: a deleted Apple event with a surviving device record after
-  a successful sync is a contract violation.)
+  a successful sync is a contract violation. VERIFY ruling 2026-12-18:
+  the not-found answer stays log-only — it is a success outcome; no UI
+  collectable exists for it, because a signal without a corrective
+  action produces noise.)
 - The deletion of a whole series must delete the one device record that
   holds the series. The deletion of one occurrence must add the occurrence
   date to the exception list and re-write the record in place under its
@@ -145,7 +161,12 @@ How to read this file:
   must match the calendar name byte for byte after cutting it to 15
   characters. When no category holds the name and a free slot exists, the
   system must create the category with that name. When no slot is free, the
-  system must write category 0 ("Unfiled") and must log a warning.
+  system must write category 0 ("Unfiled"), must log a warning, and must
+  return a collectable warning with the :unfiled_fallback flag and the
+  full calendar event (collectable payload law, UI collection).
+  (Engineer decision, VERIFY ruling 2026-12-18: a UI will exist; the
+  user must see that an event landed in Unfiled and why. Failure shape:
+  an event in Unfiled with no user-visible cause.)
   (Layout verified from the pilot-link CategoryAppInfo source in
   docs/references/: 16 slots of 15 characters plus null, unique IDs per
   slot, rename flags. Slot 0 is "Unfiled".)
@@ -218,10 +239,18 @@ How to read this file:
   Date Book preferences of the device.
 - The saved preferences of the Date Book live under the creator 'date'
   (sysFileCDatebook) with pref ID 0x00. The structure is
-  DatebookPreferenceType (version 4); dayStartHour and dayEndHour are the
-  first fields. (Verified from the Date Book application source in
-  docs/references/. The 'DB' / WPdaCreator variant in that source is the
-  Fossil WristPDA special case. It does not apply to Palm handhelds.)
+  DatebookPreferenceType; the read accepts any preference version from
+  1 through 4 and refuses a higher version exactly as the device
+  application refuses it. dayStartHour and dayEndHour are the first
+  fields in every version from 1 through 4. (Verified from the Date Book
+  application source in docs/references/: the structure appends fields
+  per version and never moves a leading field; the application reads any
+  version of at most 4 and uses the stored day frame, treating only a
+  higher version as not found. Engineer decision, VERIFY ruling
+  2026-12-18: version 1-3 records occur on pre-3.5 hardware, the
+  population the DateBook v1 write path serves. The 'DB' / WPdaCreator
+  variant in that source is the Fossil WristPDA special case. It does
+  not apply to Palm handhelds.)
   The Garnet Calendar application on Palm OS 5.2+ may hold its day frame
   under its own creator. The system reads 'date' / 0x00 first. A hardware
   probe on a Palm OS 5.2+ device during VERIFY confirms the slot; the
@@ -275,9 +304,16 @@ read failed (global law above), every all-day push candidate stops with
       Tuesday"), or more than one BYMONTHDAY value, or a yearly rule with
       month and weekday combinations, or an interval above 255, or more
       than one recurrence rule (macOS EventKit exposes the rules as a
-      list; a second rule has no representation on the device) — OR the
-      event spans more than one day and carries a recurrence rule (the
-      device cannot repeat a multi-day span):
+      list; a second rule has no representation on the device), or a
+      monthly-by-date rule whose base day is 29, 30 or 31, or a yearly
+      rule whose base date is February 29 (the device does not skip
+      months that lack the day — it clamps the day to the month end, so
+      the device would show occurrences the Apple series does not have;
+      verified from the Palm SDK DateDB.c repeat paths. Engineer
+      decision, VERIFY ruling 2026-12-18: refuse these shapes; future
+      support that mirrors the Apple expansion is ticketed as #55) — OR
+      the event spans more than one day and carries a recurrence rule
+      (the device cannot repeat a multi-day span):
 
       The converter must return {:error, :unsupported_recurrence_rule,
       event} — the full calendar event as the payload (collectable payload
