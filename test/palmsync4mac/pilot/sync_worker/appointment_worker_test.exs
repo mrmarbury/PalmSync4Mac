@@ -489,6 +489,146 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert Enum.find(rows, &(&1.calendar_event_id == past_event.id)) == nil
     end
 
+    # The canonical rule object exactly as the Swift port serializes it,
+    # local to this describe because the amended window tests are the
+    # only consumers here.
+    defp rule(overrides \\ %{}) do
+      Map.merge(
+        %{
+          "frequency" => "daily",
+          "interval" => 1,
+          "days_of_the_week" => [],
+          "days_of_the_month" => [],
+          "days_of_the_year" => [],
+          "weeks_of_the_year" => [],
+          "months" => [],
+          "set_positions" => [],
+          "count" => nil,
+          "until" => nil
+        },
+        overrides
+      )
+    end
+
+    defp create_series_event(id, recurrence_rule, start_date, end_date) do
+      CalendarEvent
+      |> Ash.Changeset.for_create(:create_or_update, %{
+        source: "apple",
+        title: "Series #{id}",
+        start_date: start_date,
+        end_date: end_date,
+        last_modified: DateTime.utc_now(),
+        calendar_name: "Calendar",
+        apple_event_id: "window-#{id}",
+        recurrence_rule: recurrence_rule
+      })
+      |> Ash.create()
+    end
+
+    # The amended window law (VERIFY ruling 2, 2026-12-18): a push
+    # candidate that carries a recurrence rule windows on the RULE's
+    # repeat end, not the stored end instant — the stored instant of a
+    # series row comes from one fetched occurrence, and once it passes
+    # the old window excluded the series permanently, so occurrence
+    # deletes and rule edits never re-wrote the device record.
+    test "a rule-carrying event whose stored end instant is past stays in the window when the rule has no end",
+         %{palm_user: palm_user} do
+      {:ok, series} =
+        create_series_event(
+          "forever",
+          rule(),
+          ~U[2026-01-05 10:00:00Z],
+          ~U[2026-01-05 11:00:00Z]
+        )
+
+      assert {:ok, unsynced} = AppointmentWorker.list_unsynced_for_device(palm_user.id)
+
+      assert Enum.find(unsynced, fn {event, _rec_id} -> event.id == series.id end) != nil
+    end
+
+    test "a rule-carrying event with a future UNTIL stays in the window",
+         %{palm_user: palm_user} do
+      {:ok, series} =
+        create_series_event(
+          "until-future",
+          rule(%{"until" => "2030-06-30"}),
+          ~U[2026-01-05 10:00:00Z],
+          ~U[2026-01-05 11:00:00Z]
+        )
+
+      assert {:ok, unsynced} = AppointmentWorker.list_unsynced_for_device(palm_user.id)
+
+      assert Enum.find(unsynced, fn {event, _rec_id} -> event.id == series.id end) != nil
+    end
+
+    test "a rule-carrying event whose UNTIL has passed is excluded and gets no join row",
+         %{palm_user: palm_user} do
+      {:ok, series} =
+        create_series_event(
+          "until-past",
+          rule(%{"until" => "2026-06-30"}),
+          ~U[2026-01-05 10:00:00Z],
+          ~U[2026-01-05 11:00:00Z]
+        )
+
+      assert {:ok, unsynced} = AppointmentWorker.list_unsynced_for_device(palm_user.id)
+      assert Enum.find(unsynced, fn {event, _rec_id} -> event.id == series.id end) == nil
+
+      patch(PalmSync4Mac.Comms.Pidlp, :open_db, fn _sd, _card, _mode, _name ->
+        {:ok, 42, 1}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :write_datebook_record, fn _sd, _db, _apt ->
+        {:ok, 42, 100, 42}
+      end)
+
+      patch(PalmSync4Mac.Comms.Pidlp, :close_db, fn _sd, _db -> {:ok, 42} end)
+
+      assert {:ok, _summary} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      {:ok, rows} = Ash.read(EkCalendarDatebookSyncStatus)
+      assert Enum.find(rows, &(&1.calendar_event_id == series.id)) == nil
+    end
+
+    test "a rule-carrying event whose computed COUNT end has passed is excluded",
+         %{palm_user: palm_user} do
+      # Three daily occurrences from 2026-01-05: the last is 2026-01-07,
+      # long past — the series is over, so the window may exclude it.
+      {:ok, series} =
+        create_series_event(
+          "count-past",
+          rule(%{"count" => 3}),
+          ~U[2026-01-05 10:00:00Z],
+          ~U[2026-01-05 11:00:00Z]
+        )
+
+      assert {:ok, unsynced} = AppointmentWorker.list_unsynced_for_device(palm_user.id)
+
+      assert Enum.find(unsynced, fn {event, _rec_id} -> event.id == series.id end) == nil
+    end
+
+    # The interpretation flagged for VERIFY: a rule the mapper cannot
+    # classify has no computable repeat end, so it falls to the law's
+    # no-end case (the device horizon) and stays in the window — the
+    # candidate then reaches the converter, which refuses it with the
+    # named error and the failed join row. Windowing it out would
+    # silently suppress the branch-1.2 refusal collectable the
+    # classification tree mandates.
+    test "a rule the mapper cannot classify stays in the window so the refusal collectable keeps surfacing",
+         %{palm_user: palm_user} do
+      {:ok, series} =
+        create_series_event(
+          "unrepresentable",
+          rule(%{"set_positions" => [1]}),
+          ~U[2026-01-05 10:00:00Z],
+          ~U[2026-01-05 11:00:00Z]
+        )
+
+      assert {:ok, unsynced} = AppointmentWorker.list_unsynced_for_device(palm_user.id)
+
+      assert Enum.find(unsynced, fn {event, _rec_id} -> event.id == series.id end) != nil
+    end
+
     test "sync_expired set to true includes past events in the push list", %{
       palm_user: palm_user
     } do
@@ -1789,6 +1929,46 @@ defmodule PalmSync4Mac.Pilot.SyncWorker.AppointmentWorkerTest do
       assert series_apt.exceptions_actual == []
 
       assert Enum.all?(apts, &(&1.exceptions_actual == []))
+    end
+  end
+
+  # The F1 regression the VERIFY review demanded: the whole cycle under
+  # the DEFAULT window (no sync_expired override in this describe). The
+  # series row collapses at its first in-window occurrence — Dec 2,
+  # 10:00-11:00 UTC — an instant the real wall clock is already past, so
+  # the OLD window excluded the row permanently: the series never synced
+  # at all, and a later occurrence delete could not re-write a record
+  # that was never written. The amended window law (f227c4b) keeps a
+  # rule-carrying row in the window through the rule's repeat end — the
+  # device horizon for a forever rule — so the series syncs once and the
+  # occurrence delete re-writes the SAME device record in place.
+  describe "sync_to_palm/2 — the F1 default-window series regression (amend f227c4b)" do
+    test "a synced series whose first occurrence's instant has passed still re-writes its device record after an occurrence delete",
+         %{palm_user: palm_user} do
+      cal_pid = e2e_start_ingestion_worker()
+
+      e2e_ingest(cal_pid, e2e_series_fetch())
+
+      test_pid = self()
+      e2e_patch_device_writes(test_pid)
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      [first_apt] = for apt <- e2e_drain_writes(), apt.description == "E2E Series", do: apt
+      assert first_apt.exceptions_actual == []
+
+      # The occurrence delete: Dec 9 is absent from the next fetch, the
+      # ingestion derives it as the series' exception, the stored row's
+      # version bumps — and the amended window still lists the row, so
+      # the sync re-writes the SAME device record carrying the exception.
+      e2e_ingest(cal_pid, e2e_series_fetch([~D[2026-12-09]]))
+
+      assert {:ok, %{failed: []}} = AppointmentWorker.sync_to_palm(palm_user.id, %PilotSysInfo{})
+
+      [second_apt] = for apt <- e2e_drain_writes(), apt.description == "E2E Series", do: apt
+
+      assert second_apt.exceptions_actual == [%TM{tm_year: 126, tm_mon: 11, tm_mday: 9}]
+      assert second_apt.rec_id == first_apt.rec_id
     end
   end
 end

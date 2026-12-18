@@ -1101,4 +1101,67 @@ defmodule PalmSync4Mac.EventKit.RecurrenceMapperTest do
 
     defp min_date(a, b), do: if(Date.compare(a, b) == :gt, do: b, else: a)
   end
+
+  ## The sync-window repeat end — the amended window law (f227c4b)
+
+  # The window law (VERIFY ruling 2, 2026-12-18): a push candidate that
+  # carries a recurrence rule windows on the RULE's repeat end, because
+  # the stored end instant of a series row comes from one fetched
+  # occurrence — once that instant passes, the old window would exclude
+  # the series forever, and occurrence deletes and series edits would
+  # never re-write the device record. repeat_end/2 is that law's one
+  # query into the mapper: the same end machinery classify/3 uses
+  # (UNTIL, the computed COUNT end, one engine, never a second), with
+  # the no-end case answered as the device horizon 2031-12-31. A rule
+  # the mapper cannot classify answers :unrepresentable — the same
+  # convention occurrence_dates/3 set — and the WORKER treats that as
+  # "no computable end" (the no-end case), so the candidate stays in
+  # the window and the branch-1.2 refusal collectable keeps surfacing
+  # instead of silently vanishing behind the window.
+  describe "repeat_end/2 — the sync-window repeat end" do
+    test "a rule with no end answers the device horizon 2031-12-31" do
+      assert {:ok, @device_max} = RecurrenceMapper.repeat_end(rule(), @base_monday)
+    end
+
+    test "a UNTIL rule answers the UNTIL date itself" do
+      assert {:ok, ~D[2030-06-30]} =
+               RecurrenceMapper.repeat_end(rule(%{"until" => "2030-06-30"}), @base_monday)
+    end
+
+    test "a UNTIL beyond the device range clamps to the horizon" do
+      assert {:ok, @device_max} =
+               RecurrenceMapper.repeat_end(rule(%{"until" => "2035-01-01"}), @base_monday)
+    end
+
+    test "a COUNT rule answers the computed Nth-occurrence end" do
+      assert {:ok, ~D[2026-12-02]} =
+               RecurrenceMapper.repeat_end(rule(%{"count" => 3}), @base_monday)
+    end
+
+    test "a COUNT that runs past the last device date clamps to the horizon" do
+      # 4000 daily occurrences from 2026-11-30 end far beyond 2031-12-31.
+      assert {:ok, @device_max} =
+               RecurrenceMapper.repeat_end(rule(%{"count" => 4000}), @base_monday)
+    end
+
+    test "an unrepresentable rule answers :unrepresentable, not a guess" do
+      hourly = rule(%{"frequency" => "hourly"})
+      assert :unrepresentable = RecurrenceMapper.repeat_end(hourly, @base_monday)
+
+      # The ruling-1 refusal shapes answer the same way: their repeat
+      # end is not computable because the rule never reaches the device.
+      monthly_31 = rule(%{"frequency" => "monthly", "days_of_the_month" => [31]})
+      assert :unrepresentable = RecurrenceMapper.repeat_end(monthly_31, ~D[2026-01-31])
+
+      assert :unrepresentable =
+               RecurrenceMapper.repeat_end(rule(%{"frequency" => "yearly"}), ~D[2028-02-29])
+    end
+
+    test "a malformed end condition answers :unrepresentable" do
+      # count and until together is drift the classifier refuses; the
+      # window query must not guess an end for it either.
+      both = rule(%{"count" => 3, "until" => "2030-06-30"})
+      assert :unrepresentable = RecurrenceMapper.repeat_end(both, @base_monday)
+    end
+  end
 end
