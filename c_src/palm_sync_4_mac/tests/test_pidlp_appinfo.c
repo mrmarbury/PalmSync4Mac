@@ -138,22 +138,66 @@ void test_read_datebook_prefs_missing_palmos_not_found(void) {
     TEST_ASSERT_EQUAL(42, result_recorder.last_result.data.client_sd);
 }
 
-void test_read_datebook_prefs_version_mismatch_is_missing(void) {
+void test_read_datebook_prefs_accepts_version_1(void) {
     UnifexEnv env;
-    /* An unexpected struct version must never be trusted for the day
-     * frame and must never fall back to factory defaults (engineer
-     * decision R2) — the clean skip is the missing answer. */
+    /* Version 1 records occur on pre-3.5 hardware — the population the
+     * DateBook v1 write path serves. Every version 1 through 4 leads with
+     * the same dayStartHour and dayEndHour words (the structure appends
+     * fields per version and never moves a leading field), so the day
+     * frame is read from identical bytes. */
+    mock_state.dlp_ReadAppPreference_return = 4;
+    mock_state.mock_pref_len = 4;
+    mock_state.mock_pref_data[0] = 0x00;
+    mock_state.mock_pref_data[1] = 0x08; /* dayStartHour = 8 */
+    mock_state.mock_pref_data[2] = 0x00;
+    mock_state.mock_pref_data[3] = 0x16; /* dayEndHour = 22 */
+    mock_state.mock_pref_version = 1;
+
+    UNIFEX_TERM result = read_datebook_prefs(&env, 42);
+
+    TEST_ASSERT_EQUAL(RESULT_OK, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(8, result_recorder.last_result.data.day_start_hour);
+    TEST_ASSERT_EQUAL(22, result_recorder.last_result.data.day_end_hour);
+}
+
+void test_read_datebook_prefs_accepts_version_3(void) {
+    UnifexEnv env;
+    /* Same leading layout as v1 and v4; the middle version proves the
+     * acceptance is the full 1..4 range the device application reads,
+     * not a single pinned version. */
+    mock_state.dlp_ReadAppPreference_return = 4;
+    mock_state.mock_pref_len = 4;
+    mock_state.mock_pref_data[0] = 0x00;
+    mock_state.mock_pref_data[1] = 0x07; /* dayStartHour = 7 */
+    mock_state.mock_pref_data[2] = 0x00;
+    mock_state.mock_pref_data[3] = 0x17; /* dayEndHour = 23 */
+    mock_state.mock_pref_version = 3;
+
+    UNIFEX_TERM result = read_datebook_prefs(&env, 42);
+
+    TEST_ASSERT_EQUAL(RESULT_OK, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(7, result_recorder.last_result.data.day_start_hour);
+    TEST_ASSERT_EQUAL(23, result_recorder.last_result.data.day_end_hour);
+}
+
+void test_read_datebook_prefs_refuses_version_above_4_as_missing(void) {
+    UnifexEnv env;
+    /* A version above 4 means a struct layout this code cannot assume:
+     * the device application itself treats it as not found, and so must
+     * the read — the clean skip, never a guess and never factory
+     * defaults (engineer decision R2). */
     mock_state.dlp_ReadAppPreference_return = 4;
     mock_state.mock_pref_len = 4;
     mock_state.mock_pref_data[0] = 0x00;
     mock_state.mock_pref_data[1] = 0x08;
     mock_state.mock_pref_data[2] = 0x00;
     mock_state.mock_pref_data[3] = 0x16;
-    mock_state.mock_pref_version = 3;
+    mock_state.mock_pref_version = 5;
 
     UNIFEX_TERM result = read_datebook_prefs(&env, 42);
 
     TEST_ASSERT_EQUAL(RESULT_MISSING, result_recorder.last_result.data.kind);
+    TEST_ASSERT_EQUAL(42, result_recorder.last_result.data.client_sd);
 }
 
 void test_read_datebook_prefs_palmos_other_error_is_generic_error(void) {
